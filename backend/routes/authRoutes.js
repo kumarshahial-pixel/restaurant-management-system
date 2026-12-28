@@ -1,0 +1,379 @@
+const express = require('express');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const rateLimit = require('express-rate-limit');
+const User = require('../models/User');
+const LoyaltyPoints = require('../models/LoyaltyPoints');
+const { protect } = require('../middleware/authMiddleware');
+const { sendOtpEmail } = require('../utils/emailService');
+
+const router = express.Router();
+
+const generateToken = (id) =>
+  jwt.sign({ id }, process.env.JWT_SECRET || 'dev_chilli_express_secret', {
+    expiresIn: process.env.JWT_EXPIRE || '7d',
+  });
+
+// POST /api/auth/register
+router.post('/register', async (req, res, next) => {
+  try {
+    const { name, email, phone, password, referralCode } = req.body;
+    if (!name || !email || !password) {
+      return res.status(400).json({ message: 'Name, email, and password are required' });
+    }
+    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (existing) {
+      return res.status(409).json({ message: 'An account with this email already exists' });
+    }
+
+    let startingPoints = 100;
+    let referredBy = '';
+    if (referralCode) {
+      const referrer = await User.findOne({ referralCode: referralCode.trim().toUpperCase() });
+      if (referrer) {
+        referredBy = referrer.referralCode;
+        startingPoints += 150;
+        referrer.loyaltyPoints += 150;
+        await referrer.save();
+        await LoyaltyPoints.create({
+          user: referrer._id,
+          points: 150,
+          type: 'Referral',
+          description: `Referral bonus for inviting ${name}`,
+        });
+      }
+    }
+
+    const user = await User.create({
+      name,
+      email,
+      phone: phone || '',
+      password,
+      role: 'customer',
+      loyaltyPoints: startingPoints,
+      referredBy,
+    });
+
+    await LoyaltyPoints.create({
+      user: user._id,
+      points: startingPoints,
+      type: 'Bonus',
+      description: referredBy ? 'Welcome + Referral Bonus' : 'Welcome Bonus',
+    });
+
+    const token = generateToken(user._id);
+    res.status(201).json({
+      token,
+      user: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        loyaltyPoints: user.loyaltyPoints,
+        membershipTier: user.membershipTier,
+        referralCode: user.referralCode,
+        language: user.language,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/auth/login (supports email OR phone number, and optional expectedRole)
+router.post('/login', async (req, res, next) => {
+  try {
+    const { email, identifier, password, expectedRole } = req.body;
+    const loginId = (identifier || email || '').trim();
+    if (!loginId || !password) {
+      return res.status(400).json({ message: 'Email/phone and password are required' });
+    }
+    const user = await User.findOne({
+      $or: [{ email: loginId.toLowerCase() }, { phone: loginId }],
+    }).select('+password');
+
+    if (!user || !(await user.matchPassword(password))) {
+      return res.status(401).json({ message: 'Invalid credentials. Please check your email/phone and password.' });
+    }
+    if (!user.isActive) {
+      return res.status(403).json({ message: 'Account is deactivated. Contact Admin.' });
+    }
+    if (expectedRole && user.role !== expectedRole) {
+      return res.status(403).json({
+        message: `Access denied. This portal is restricted to ${expectedRole.toUpperCase()} accounts.`,
+      });
+    }
+
+    const token = generateToken(user._id);
+    res.json({
+      token,
+      user: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        role: user.role,
+        loyaltyPoints: user.loyaltyPoints,
+        membershipTier: user.membershipTier,
+        referralCode: user.referralCode,
+        address: user.address,
+        wishlist: user.wishlist,
+        language: user.language,
+        isPrimaryOwner: user.isPrimaryOwner,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /api/auth/me
+router.get('/me', protect, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id).populate('wishlist');
+    res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// PUT /api/auth/profile
+router.put('/profile', protect, async (req, res, next) => {
+  try {
+    const { name, phone, address, language } = req.body;
+    const user = await User.findById(req.user._id);
+    if (name) user.name = name;
+    if (phone !== undefined) user.phone = phone;
+    if (address) user.address = { ...user.address, ...address };
+    if (language && ['en', 'hi'].includes(language)) user.language = language;
+    await user.save();
+    res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/auth/wishlist/:foodId
+router.post('/wishlist/:foodId', protect, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user._id);
+    const { foodId } = req.params;
+    const idx = user.wishlist.findIndex((id) => id.toString() === foodId);
+    if (idx > -1) {
+      user.wishlist.splice(idx, 1);
+    } else {
+      user.wishlist.push(foodId);
+    }
+    await user.save();
+    await user.populate('wishlist');
+    res.json({ wishlist: user.wishlist });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const otpIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  message: { message: 'Too many OTP requests from this network. Please try again after 15 minutes.' },
+});
+
+const sha256 = (val) => crypto.createHash('sha256').update(String(val)).digest('hex');
+
+const safeEqualHex = (a, b) => {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+};
+
+const isStrongPassword = (pw) =>
+  typeof pw === 'string' &&
+  pw.length >= 8 &&
+  /[A-Z]/.test(pw) &&
+  /[a-z]/.test(pw) &&
+  /[0-9]/.test(pw) &&
+  /[^A-Za-z0-9]/.test(pw);
+
+const handleSendResetOtp = async (req, res, next) => {
+  try {
+    const rawEmail = (req.body.email || '').trim().toLowerCase();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (!emailRegex.test(rawEmail)) {
+      return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
+
+    const user = await User.findOne({ email: rawEmail }).select(
+      '+resetOtpLastSentAt +resetOtpRequestCount +resetOtpWindowStart'
+    );
+
+    // Generic response to avoid leaking whether an email exists
+    const genericMsg = 'If an account is registered with this email, a 6-digit OTP has been sent to your inbox.';
+    if (!user || !user.isActive) {
+      return res.json({ message: genericMsg });
+    }
+
+    const now = Date.now();
+    // 30-second resend cooldown
+    if (user.resetOtpLastSentAt && now - new Date(user.resetOtpLastSentAt).getTime() < 30 * 1000) {
+      const waitSec = Math.ceil((30 * 1000 - (now - new Date(user.resetOtpLastSentAt).getTime())) / 1000);
+      return res.status(429).json({ message: `Please wait ${waitSec} seconds before requesting another OTP.` });
+    }
+
+    // Per-account rate limit: max 5 OTPs per 15-minute window
+    const windowMs = 15 * 60 * 1000;
+    const inWindow = user.resetOtpWindowStart && now - new Date(user.resetOtpWindowStart).getTime() < windowMs;
+    if (inWindow && (user.resetOtpRequestCount || 0) >= 5) {
+      return res.status(429).json({ message: 'Maximum OTP requests reached. Please try again after 15 minutes.' });
+    }
+
+    const otp = crypto.randomInt(100000, 1000000).toString();
+    user.resetOtpHash = sha256(otp);
+    user.resetOtpExpires = new Date(now + 5 * 60 * 1000); // 5 minutes
+    user.resetOtpAttempts = 0;
+    user.resetOtpLastSentAt = new Date(now);
+    user.resetOtpWindowStart = inWindow ? user.resetOtpWindowStart : new Date(now);
+    user.resetOtpRequestCount = inWindow ? (user.resetOtpRequestCount || 0) + 1 : 1;
+    // Invalidate any prior reset authorization token
+    user.resetAuthTokenHash = undefined;
+    user.resetAuthTokenExpires = undefined;
+    await user.save();
+
+    try {
+      await sendOtpEmail({ to: user.email, name: user.name, otp, expiryMinutes: 5 });
+    } catch (mailErr) {
+      // Roll back OTP if email delivery fails
+      user.resetOtpHash = undefined;
+      user.resetOtpExpires = undefined;
+      await user.save();
+      console.error('OTP email delivery failed:', mailErr.message);
+      return res.status(500).json({
+        message: 'Unable to send OTP email right now. Please verify SMTP email configuration or try again later.',
+      });
+    }
+
+    res.json({ message: 'OTP sent to your registered email address.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// POST /api/auth/forgot-password
+router.post('/forgot-password', otpIpLimiter, handleSendResetOtp);
+
+// POST /api/auth/resend-reset-otp
+router.post('/resend-reset-otp', otpIpLimiter, handleSendResetOtp);
+
+// POST /api/auth/verify-reset-otp
+router.post('/verify-reset-otp', otpIpLimiter, async (req, res, next) => {
+  try {
+    const rawEmail = (req.body.email || '').trim().toLowerCase();
+    const otp = String(req.body.otp || '').trim();
+    if (!rawEmail || !/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ message: 'Please enter a valid email and 6-digit OTP.' });
+    }
+
+    const user = await User.findOne({ email: rawEmail }).select(
+      '+resetOtpHash +resetOtpExpires +resetOtpAttempts'
+    );
+    if (!user || !user.resetOtpHash || !user.resetOtpExpires) {
+      return res.status(400).json({ message: 'Invalid or expired OTP. Please request a new OTP.' });
+    }
+
+    if (new Date(user.resetOtpExpires).getTime() < Date.now()) {
+      user.resetOtpHash = undefined;
+      user.resetOtpExpires = undefined;
+      user.resetOtpAttempts = 0;
+      await user.save();
+      return res.status(400).json({ message: 'OTP has expired. Please request a new OTP.' });
+    }
+
+    if ((user.resetOtpAttempts || 0) >= 5) {
+      user.resetOtpHash = undefined;
+      user.resetOtpExpires = undefined;
+      await user.save();
+      return res.status(429).json({ message: 'Maximum failed attempts reached. OTP invalidated. Please request a new OTP.' });
+    }
+
+    const incomingHash = sha256(otp);
+    if (!safeEqualHex(incomingHash, user.resetOtpHash)) {
+      user.resetOtpAttempts = (user.resetOtpAttempts || 0) + 1;
+      const remaining = 5 - user.resetOtpAttempts;
+      if (remaining <= 0) {
+        user.resetOtpHash = undefined;
+        user.resetOtpExpires = undefined;
+        await user.save();
+        return res.status(429).json({ message: 'Maximum 5 failed attempts reached. OTP has been invalidated. Please request a new OTP.' });
+      }
+      await user.save();
+      return res.status(400).json({ message: `Incorrect OTP. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.` });
+    }
+
+    // OTP verified: make single-use and issue short-lived reset authorization token
+    const resetToken = crypto.randomBytes(32).toString('hex');
+    user.resetOtpHash = undefined;
+    user.resetOtpExpires = undefined;
+    user.resetOtpAttempts = 0;
+    user.resetAuthTokenHash = sha256(resetToken);
+    user.resetAuthTokenExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    await user.save();
+
+    res.json({
+      message: 'OTP verified successfully.',
+      resetToken,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/auth/reset-password
+router.post('/reset-password', otpIpLimiter, async (req, res, next) => {
+  try {
+    const rawEmail = (req.body.email || '').trim().toLowerCase();
+    const { resetToken, newPassword, confirmPassword } = req.body;
+
+    if (!rawEmail || !resetToken) {
+      return res.status(400).json({ message: 'Invalid or missing reset authorization.' });
+    }
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({ message: 'Passwords do not match.' });
+    }
+    if (!isStrongPassword(newPassword)) {
+      return res.status(400).json({
+        message: 'Password must be at least 8 characters and include uppercase, lowercase, number, and special character.',
+      });
+    }
+
+    const user = await User.findOne({ email: rawEmail }).select(
+      '+resetAuthTokenHash +resetAuthTokenExpires +password'
+    );
+    if (!user || !user.resetAuthTokenHash || !user.resetAuthTokenExpires) {
+      return res.status(400).json({ message: 'Reset session expired or invalid. Please verify OTP again.' });
+    }
+
+    if (new Date(user.resetAuthTokenExpires).getTime() < Date.now()) {
+      user.resetAuthTokenHash = undefined;
+      user.resetAuthTokenExpires = undefined;
+      await user.save();
+      return res.status(400).json({ message: 'Reset authorization token has expired. Please restart forgot password.' });
+    }
+
+    if (!safeEqualHex(sha256(resetToken), user.resetAuthTokenHash)) {
+      return res.status(400).json({ message: 'Invalid reset authorization token.' });
+    }
+
+    user.password = newPassword; // hashed via pre-save hook
+    user.resetAuthTokenHash = undefined;
+    user.resetAuthTokenExpires = undefined;
+    user.resetOtpHash = undefined;
+    user.resetOtpExpires = undefined;
+    user.resetOtpAttempts = 0;
+    await user.save();
+
+    res.json({ message: 'Your password has been reset successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;

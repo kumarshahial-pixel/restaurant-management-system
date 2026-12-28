@@ -1,0 +1,49 @@
+const multer = require('multer');
+const path = require('path');
+const cloudinary = require('cloudinary').v2;
+
+const isCloudinaryConfigured = () =>
+  Boolean(
+    process.env.CLOUDINARY_CLOUD_NAME &&
+      process.env.CLOUDINARY_API_KEY &&
+      process.env.CLOUDINARY_API_SECRET &&
+      !process.env.CLOUDINARY_CLOUD_NAME.includes('your_')
+  );
+
+if (isCloudinaryConfigured()) {
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+  });
+}
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, path.join(__dirname, '..', 'uploads'));
+  },
+  filename: (req, file, cb) => {
+    const unique = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
+    cb(null, `${unique}${path.extname(file.originalname)}`);
+  },
+});
+
+const fileFilter = (req, file, cb) => {
+  const allowed = /jpeg|jpg|png|webp|gif/;
+  const ext = allowed.test(path.extname(file.originalname).toLowerCase());
+  const mime = allowed.test(file.mimetype);
+  if (ext && mime) return cb(null, true);
+  cb(new Error('Only image files (jpeg, jpg, png, webp, gif) are allowed'));
+};
+
+const upload = multer({ storage, fileFilter, limits: { fileSize: 5 * 1024 * 1024 } });
+
+const uploadImage = async (filePath) => {
+  if (isCloudinaryConfigured()) {
+    const result = await cloudinary.uploader.upload(filePath, { folder: 'chilli-express' });
+    return result.secure_url;
+  }
+  return `/uploads/${path.basename(filePath)}`;
+};
+
+module.exports = { upload, uploadImage };
