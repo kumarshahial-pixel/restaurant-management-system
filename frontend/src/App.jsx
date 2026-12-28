@@ -20,6 +20,7 @@ import MyBookings from './pages/MyBookings';
 import MyOrders from './pages/MyOrders';
 import Wishlist from './pages/Wishlist';
 import Profile from './pages/Profile';
+import ChangePassword from './pages/ChangePassword';
 import Contact from './pages/Contact';
 import CustomerSupport from './pages/CustomerSupport';
 import CustomerLogin from './pages/CustomerLogin';
@@ -44,8 +45,12 @@ function ScrollToTop() {
 
 function ProtectedRoute({ children, roles }) {
   const { user, loading } = useAuth();
+  const hasToken = Boolean(localStorage.getItem('chilli_token'));
   if (loading) return <div className="min-h-screen flex items-center justify-center text-zinc-500">Loading Chilli Express...</div>;
-  if (!user) return <Navigate to="/login" replace />;
+  if (!user || !hasToken) {
+    const isAdminOnly = roles && roles.length === 1 && roles[0] === 'admin';
+    return <Navigate to={isAdminOnly ? '/admin/login' : '/login'} replace />;
+  }
   if (roles && !roles.includes(user.role)) return <Navigate to="/" replace />;
   return children;
 }
@@ -95,6 +100,7 @@ export default function App() {
                   <Route path="/my-orders" element={<ProtectedRoute><MyOrders /></ProtectedRoute>} />
                   <Route path="/wishlist" element={<ProtectedRoute><Wishlist /></ProtectedRoute>} />
                   <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
+                  <Route path="/change-password" element={<ProtectedRoute><ChangePassword /></ProtectedRoute>} />
                   <Route path="/contact" element={<ProtectedRoute><Contact /></ProtectedRoute>} />
                   <Route path="/support" element={<ProtectedRoute><CustomerSupport /></ProtectedRoute>} />
 

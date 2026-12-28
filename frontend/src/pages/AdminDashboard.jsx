@@ -310,8 +310,11 @@ export default function AdminDashboard() {
 
         <div className="p-3 border-t border-zinc-800">
           <button
-            onClick={() => { logout(); navigate('/admin/login'); }}
-            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold text-red-400 hover:bg-red-950/50"
+            onClick={() => {
+              logout();
+              navigate('/admin/login', { replace: true });
+            }}
+            className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold text-red-400 hover:bg-red-950/50 cursor-pointer"
           >
             <LogOut className="w-4 h-4 shrink-0" />
             {!collapsed && <span>Logout</span>}
@@ -345,6 +348,18 @@ export default function AdminDashboard() {
               <p className="text-xs font-extrabold">{user?.name || 'Admin'}</p>
               <p className="text-[10px] font-bold text-red-600 uppercase">Owner • Admin</p>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                navigate('/admin/login', { replace: true });
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition-colors cursor-pointer"
+              title="Logout from Admin Portal"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Logout</span>
+            </button>
           </div>
         </header>
 

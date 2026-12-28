@@ -25,6 +25,12 @@ router.post('/register', async (req, res, next) => {
     if (existing) {
       return res.status(409).json({ message: 'An account with this email already exists' });
     }
+    if (phone && phone.trim()) {
+      const existingPhone = await User.findOne({ phone: phone.trim() });
+      if (existingPhone) {
+        return res.status(409).json({ message: 'An account with this mobile number already exists' });
+      }
+    }
 
     let startingPoints = 100;
     let referredBy = '';
@@ -193,6 +199,58 @@ const isStrongPassword = (pw) =>
   /[a-z]/.test(pw) &&
   /[0-9]/.test(pw) &&
   /[^A-Za-z0-9]/.test(pw);
+
+// PUT /api/auth/change-password (authenticated)
+const handleChangePassword = async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body;
+
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      return res.status(400).json({
+        message: 'Current password, new password, and confirm password are required.',
+      });
+    }
+
+    if (newPassword !== confirmPassword) {
+      return res.status(400).json({
+        message: 'New password and confirm password do not match.',
+      });
+    }
+
+    if (!isStrongPassword(newPassword)) {
+      return res.status(400).json({
+        message:
+          'New password must be at least 8 characters and include uppercase, lowercase, number, and special character.',
+      });
+    }
+
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user || !user.isActive) {
+      return res.status(401).json({ message: 'Not authorized, account inactive or not found.' });
+    }
+
+    const isCurrentValid = await user.matchPassword(currentPassword);
+    if (!isCurrentValid) {
+      return res.status(401).json({ message: 'Current password is incorrect.' });
+    }
+
+    if (currentPassword === newPassword || (await user.matchPassword(newPassword))) {
+      return res.status(400).json({
+        message: 'New password cannot be the same as your current password.',
+      });
+    }
+
+    user.password = newPassword; // Hashed via pre-save bcrypt hook
+    await user.save();
+
+    res.json({ message: 'Password updated successfully.' });
+  } catch (err) {
+    next(err);
+  }
+};
+
+router.put('/change-password', protect, handleChangePassword);
+router.post('/change-password', protect, handleChangePassword);
 
 const handleSendResetOtp = async (req, res, next) => {
   try {

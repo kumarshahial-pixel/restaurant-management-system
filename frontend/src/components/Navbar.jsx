@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
   ShoppingBag,
@@ -12,6 +12,9 @@ import {
   LayoutDashboard,
   Globe,
   Sparkles,
+  ChevronDown,
+  KeyRound,
+  CalendarCheck,
 } from 'lucide-react';
 import Logo from './Logo';
 import { useAuth } from '../context/AuthContext';
@@ -45,8 +48,28 @@ export default function Navbar() {
   const { user, logout, darkMode, setDarkMode, lang, setLang } = useAuth();
   const { totalCount } = useCart();
   const [open, setOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const profileMenuRef = useRef(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleOutsideClick = (e) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
+        setProfileMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, []);
+
+  const handleLogout = () => {
+    setProfileMenuOpen(false);
+    setOpen(false);
+    const redirectPath = user?.role === 'admin' ? '/admin/login' : '/login';
+    logout();
+    navigate(redirectPath, { replace: true });
+  };
 
   useEffect(() => {
     api
@@ -164,24 +187,76 @@ export default function Navbar() {
             )}
 
             {user ? (
-              <div className="hidden sm:flex items-center gap-2">
-                <Link
-                  to="/profile"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              <div className="hidden sm:block relative" ref={profileMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setProfileMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 text-xs font-semibold hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  aria-expanded={profileMenuOpen}
+                  aria-haspopup="menu"
                 >
                   <User className="w-3.5 h-3.5 text-red-600" />
-                  {user.name.split(' ')[0]}
-                </Link>
-                <button
-                  onClick={() => {
-                    logout();
-                    navigate('/');
-                  }}
-                  className="p-2 rounded-lg text-zinc-500 hover:text-red-600 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                  title="Logout"
-                >
-                  <LogOut className="w-4 h-4" />
+                  <span>{user.name.split(' ')[0]}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-zinc-500 transition-transform ${profileMenuOpen ? 'rotate-180' : ''}`} />
                 </button>
+
+                {profileMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 rounded-2xl bg-white dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 shadow-xl py-2 z-50"
+                  >
+                    <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800">
+                      <p className="text-sm font-extrabold text-[#2D1B14] dark:text-white truncate">{user.name}</p>
+                      <p className="text-xs text-[#6B4F43] dark:text-zinc-400 truncate">{user.email}</p>
+                    </div>
+                    <Link
+                      to="/profile"
+                      onClick={() => setProfileMenuOpen(false)}
+                      role="menuitem"
+                      className="flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-[#2D1B14] dark:text-zinc-200 hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 hover:text-[#B91C1C]"
+                    >
+                      <User className="w-4 h-4 text-[#B91C1C]" />
+                      Profile &amp; Account Settings
+                    </Link>
+                    <Link
+                      to="/change-password"
+                      onClick={() => setProfileMenuOpen(false)}
+                      role="menuitem"
+                      className="flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-[#2D1B14] dark:text-zinc-200 hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 hover:text-[#B91C1C]"
+                    >
+                      <KeyRound className="w-4 h-4 text-[#B91C1C]" />
+                      Change Password
+                    </Link>
+                    <Link
+                      to="/my-orders"
+                      onClick={() => setProfileMenuOpen(false)}
+                      role="menuitem"
+                      className="flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-[#2D1B14] dark:text-zinc-200 hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 hover:text-[#B91C1C]"
+                    >
+                      <ShoppingBag className="w-4 h-4 text-[#B91C1C]" />
+                      My Orders
+                    </Link>
+                    <Link
+                      to="/my-bookings"
+                      onClick={() => setProfileMenuOpen(false)}
+                      role="menuitem"
+                      className="flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-[#2D1B14] dark:text-zinc-200 hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 hover:text-[#B91C1C]"
+                    >
+                      <CalendarCheck className="w-4 h-4 text-[#B91C1C]" />
+                      My Bookings
+                    </Link>
+                    <div className="my-1.5 border-t border-zinc-100 dark:border-zinc-800" />
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      role="menuitem"
+                      className="w-full flex items-center gap-2.5 px-4 py-2.5 text-xs font-extrabold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      Logout
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <Link
@@ -223,7 +298,10 @@ export default function Navbar() {
                   My Bookings
                 </Link>
                 <Link to="/profile" onClick={() => setOpen(false)} className="block py-2 px-3 rounded-lg text-sm font-semibold">
-                  Profile & Loyalty
+                  Profile &amp; Account Settings
+                </Link>
+                <Link to="/change-password" onClick={() => setOpen(false)} className="block py-2 px-3 rounded-lg text-sm font-semibold">
+                  Change Password
                 </Link>
                 {dashboardRoute && (
                   <Link
@@ -234,6 +312,13 @@ export default function Navbar() {
                     Open {user.role.toUpperCase()} Panel
                   </Link>
                 )}
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-2 py-2 px-3 rounded-lg text-sm font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
+                >
+                  <LogOut className="w-4 h-4" /> Logout
+                </button>
               </>
             )}
           </div>

@@ -39,6 +39,25 @@ export const AuthProvider = ({ children }) => {
     fetchMe();
   }, []);
 
+  useEffect(() => {
+    const syncAuth = () => {
+      if (!localStorage.getItem('chilli_token')) {
+        setUser(null);
+      }
+    };
+    const handlePageShow = (event) => {
+      if (event.persisted && !localStorage.getItem('chilli_token')) {
+        setUser(null);
+      }
+    };
+    window.addEventListener('storage', syncAuth);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('storage', syncAuth);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
+
   const login = async (identifier, password, expectedRole) => {
     const { data } = await api.post('/auth/login', { identifier, password, expectedRole });
     localStorage.setItem('chilli_token', data.token);
@@ -55,6 +74,8 @@ export const AuthProvider = ({ children }) => {
 
   const logout = () => {
     localStorage.removeItem('chilli_token');
+    sessionStorage.clear();
+    delete api.defaults.headers.common.Authorization;
     setUser(null);
   };
 

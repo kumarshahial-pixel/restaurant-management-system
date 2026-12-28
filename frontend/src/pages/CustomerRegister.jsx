@@ -62,7 +62,14 @@ export default function CustomerRegister() {
       addToast('Account Created!', `Welcome to Chilli Express, ${user.name}!`, 'success');
       navigate('/');
     } catch (err) {
-      setError(err.response?.data?.message || 'Registration failed');
+      const serverMsg = err.response?.data?.message || err.response?.data?.error;
+      if (serverMsg) {
+        setError(serverMsg);
+      } else if (!err.response) {
+        setError('Unable to reach the server. Please check your internet connection or try again.');
+      } else {
+        setError(`Registration failed (HTTP ${err.response.status}). Please try again.`);
+      }
     } finally {
       setLoading(false);
     }

@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Award, Copy, Save, User, ShoppingBag, Headphones } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Award, Copy, Save, User, ShoppingBag, Headphones, KeyRound, LogOut } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 
 export default function Profile() {
-  const { user, fetchMe } = useAuth();
+  const { user, fetchMe, logout } = useAuth();
+  const navigate = useNavigate();
   const { addToast } = useSocket();
   const [name, setName] = useState(user?.name || '');
   const [phone, setPhone] = useState(user?.phone || '');
@@ -105,6 +106,12 @@ export default function Profile() {
 
         <div className="pt-4 border-t border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-3">
           <Link
+            to="/change-password"
+            className="px-4 py-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 text-sm font-bold text-[#2D1B14] dark:text-white hover:border-red-600 inline-flex items-center gap-2"
+          >
+            <KeyRound className="w-4 h-4 text-red-600" /> Change Password
+          </Link>
+          <Link
             to="/my-orders"
             className="px-4 py-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 text-sm font-bold text-[#2D1B14] dark:text-white hover:border-red-600 inline-flex items-center gap-2"
           >
@@ -116,6 +123,16 @@ export default function Profile() {
           >
             <Headphones className="w-4 h-4 text-red-600" /> Customer Support
           </Link>
+          <button
+            type="button"
+            onClick={() => {
+              logout();
+              navigate('/login', { replace: true });
+            }}
+            className="px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-sm font-bold text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-950/70 inline-flex items-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" /> Logout
+          </button>
         </div>
       </form>
     </div>
