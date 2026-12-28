@@ -18,7 +18,11 @@ export const SocketProvider = ({ children }) => {
   };
 
   useEffect(() => {
-    const url = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+    const url =
+      import.meta.env.VITE_SOCKET_URL ||
+      (import.meta.env.PROD
+        ? 'https://restaurant-management-backend-two.vercel.app'
+        : 'http://localhost:5000');
     const token = localStorage.getItem('chilli_token');
     const s = io(url, {
       transports: ['websocket', 'polling'],

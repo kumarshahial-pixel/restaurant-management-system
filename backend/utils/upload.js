@@ -1,4 +1,5 @@
 const multer = require('multer');
+const os = require('os');
 const path = require('path');
 const cloudinary = require('cloudinary').v2;
 
@@ -20,7 +21,8 @@ if (isCloudinaryConfigured()) {
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, '..', 'uploads'));
+    const dest = process.env.VERCEL ? os.tmpdir() : path.join(__dirname, '..', 'uploads');
+    cb(null, dest);
   },
   filename: (req, file, cb) => {
     const unique = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;

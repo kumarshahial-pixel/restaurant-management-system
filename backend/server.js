@@ -10,10 +10,12 @@ const rateLimit = require('express-rate-limit');
 const { Server } = require('socket.io');
 
 const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
 const connectDB = require('./config/db');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 const authRoutes = require('./routes/authRoutes');
 const foodRoutes = require('./routes/foodRoutes');
+const menuRoutes = require('./routes/menuRoutes');
 const { router: dailyMenuRoutes, runAutoActivation } = require('./routes/dailyMenuRoutes');
 const reservationRoutes = require('./routes/reservationRoutes');
 const orderRoutes = require('./routes/orderRoutes');
@@ -22,14 +24,19 @@ const reviewRoutes = require('./routes/reviewRoutes');
 const adminRoutes = require('./routes/adminRoutes');
 const supportRoutes = require('./routes/supportRoutes');
 
-connectDB();
-
 const app = express();
+app.set('trust proxy', 1);
+
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 const server = http.createServer(app);
 
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   },
 });
@@ -68,7 +75,12 @@ io.on('connection', (socket) => {
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
+        return callback(null, true);
+      }
+      return callback(null, false);
+    },
     credentials: true,
   })
 );
@@ -82,18 +94,40 @@ if (process.env.NODE_ENV !== 'production') {
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 500,
+  standardHeaders: true,
+  legacyHeaders: false,
   message: { message: 'Too many requests, please try again later.' },
 });
 app.use('/api', apiLimiter);
 
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
+app.get('/', (req, res) => {
+  res.json({ status: 'ok', brand: 'CHILLI EXPRESS', message: 'Chilli Express API is running' });
+});
+
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', brand: 'CHILLI EXPRESS', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    brand: 'CHILLI EXPRESS',
+    dbState: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+// Ensure MongoDB is connected (reusing cached connection on serverless) before API routes
+app.use('/api', async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
 });
 
 app.use('/api/auth', authRoutes);
 app.use('/api/foods', foodRoutes);
+app.use('/api/menu', menuRoutes);
 app.use('/api/daily-menus', dailyMenuRoutes);
 app.use('/api/reservations', reservationRoutes);
 app.use('/api/orders', orderRoutes);
@@ -105,12 +139,20 @@ app.use('/api/support', supportRoutes);
 app.use(notFound);
 app.use(errorHandler);
 
-// Automatic daily menu activation check every 60 seconds
-setInterval(() => {
-  runAutoActivation(io).catch(() => {});
-}, 60000);
+if (require.main === module && !process.env.VERCEL) {
+  connectDB().catch((err) => {
+    console.error('Initial MongoDB connection failed:', err.message);
+  });
 
-const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => {
-  console.log(`CHILLI EXPRESS Server running on port ${PORT}`);
-});
+  // Automatic daily menu activation check every 60 seconds
+  setInterval(() => {
+    runAutoActivation(io).catch(() => {});
+  }, 60000);
+
+  const PORT = process.env.PORT || 5000;
+  server.listen(PORT, () => {
+    console.log(`CHILLI EXPRESS Server running on port ${PORT}`);
+  });
+}
+
+module.exports = app;
