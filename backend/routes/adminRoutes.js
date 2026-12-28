@@ -84,7 +84,7 @@ router.patch('/notifications/:id/read', protect, async (req, res, next) => {
 // PUBLIC: QR Code Generator for Menu or Table Ordering
 router.get('/qr-menu', async (req, res, next) => {
   try {
-    const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+    const clientUrl = (process.env.CLIENT_URL || 'http://localhost:5173').split(',')[0].trim();
     const table = req.query.table ? `?table=${encodeURIComponent(req.query.table)}` : '';
     const targetUrl = `${clientUrl}/todays-menu${table}`;
     const qrDataUrl = await QRCode.toDataURL(targetUrl);

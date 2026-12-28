@@ -23,6 +23,13 @@ export const SocketProvider = ({ children }) => {
       (import.meta.env.PROD
         ? 'https://restaurant-management-backend-two.vercel.app'
         : 'http://localhost:5000');
+
+    // Vercel serverless functions do not support persistent Socket.IO connections
+    if (!url || /\.vercel\.app(\/|$)/i.test(url)) {
+      setSocket(null);
+      return;
+    }
+
     const token = localStorage.getItem('chilli_token');
     const s = io(url, {
       transports: ['websocket', 'polling'],

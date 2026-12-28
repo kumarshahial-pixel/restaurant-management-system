@@ -32,51 +32,68 @@ const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
   .map((o) => o.trim())
   .filter(Boolean);
 
-const server = http.createServer(app);
-
-const io = new Server(server, {
-  cors: {
-    origin: allowedOrigins,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  },
-});
-app.set('io', io);
-
-io.use((socket, next) => {
-  try {
-    const token = socket.handshake.auth?.token;
-    if (token && process.env.JWT_SECRET) {
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      socket.userId = decoded.id;
-      socket.userRole = decoded.role;
-    }
-  } catch {
-    // Allow public socket connection without privileged rooms
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true;
+  if (allowedOrigins.includes(origin) || allowedOrigins.includes('*')) return true;
+  if (/^https:\/\/restaurant-management-frontend[a-z0-9-]*\.vercel\.app$/i.test(origin)) {
+    return true;
   }
-  next();
-});
+  return false;
+};
 
-io.on('connection', (socket) => {
-  if (socket.userId) {
-    socket.join(`user:${socket.userId}`);
-  }
-  if (socket.userRole) {
-    socket.join(`role:${socket.userRole}`);
-  }
-  socket.on('join:role', (role) => {
-    // Only allow joining role room if it matches verified JWT role
-    if (role && socket.userRole && role === socket.userRole) {
-      socket.join(`role:${role}`);
-    }
+let server = null;
+let io = null;
+
+if (!process.env.VERCEL) {
+  server = http.createServer(app);
+  io = new Server(server, {
+    cors: {
+      origin: (origin, callback) => {
+        if (isAllowedOrigin(origin)) return callback(null, true);
+        return callback(null, false);
+      },
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    },
   });
-});
+
+  io.use((socket, next) => {
+    try {
+      const token = socket.handshake.auth?.token;
+      if (token && process.env.JWT_SECRET) {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        socket.userId = decoded.id;
+        socket.userRole = decoded.role;
+      }
+    } catch {
+      // Allow public socket connection without privileged rooms
+    }
+    next();
+  });
+
+  io.on('connection', (socket) => {
+    if (socket.userId) {
+      socket.join(`user:${socket.userId}`);
+    }
+    if (socket.userRole) {
+      socket.join(`role:${socket.userRole}`);
+    }
+    socket.on('join:role', (role) => {
+      // Only allow joining role room if it matches verified JWT role
+      if (role && socket.userRole && role === socket.userRole) {
+        socket.join(`role:${role}`);
+      }
+    });
+  });
+}
+
+app.set('io', io);
 
 // Security & Middleware
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin) || allowedOrigins.includes('*')) {
+      if (isAllowedOrigin(origin)) {
         return callback(null, true);
       }
       return callback(null, false);
@@ -106,11 +123,19 @@ app.get('/', (req, res) => {
   res.json({ status: 'ok', brand: 'CHILLI EXPRESS', message: 'Chilli Express API is running' });
 });
 
-app.get('/api/health', (req, res) => {
-  res.json({
-    status: 'ok',
+app.get('/api/health', async (req, res) => {
+  let dbError = null;
+  try {
+    await connectDB();
+  } catch (err) {
+    dbError = err.message;
+  }
+  const connected = mongoose.connection.readyState === 1;
+  res.status(connected ? 200 : 503).json({
+    status: connected ? 'ok' : 'degraded',
     brand: 'CHILLI EXPRESS',
-    dbState: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
+    dbState: connected ? 'connected' : 'disconnected',
+    ...(dbError ? { dbError } : {}),
     timestamp: new Date().toISOString(),
   });
 });

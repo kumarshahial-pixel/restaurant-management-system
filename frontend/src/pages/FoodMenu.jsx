@@ -29,6 +29,7 @@ export default function FoodMenu() {
     api
       .get(`/foods?${params.toString()}`)
       .then(({ data }) => setFoods(data))
+      .catch(() => setFoods([]))
       .finally(() => setLoading(false));
   }, [search, category, dietTab]);
 
