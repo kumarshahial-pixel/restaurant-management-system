@@ -54,11 +54,16 @@ export default function Footer() {
           <h4 className="text-[#FACC15] font-bold text-base mb-4">Contact &amp; Delivery</h4>
           <p className="flex items-center gap-2">
             <Phone className="w-4 h-4 text-[#FACC15] shrink-0" />
-            <a href="tel:7033373598" className="hover:text-[#FACC15] transition-colors font-semibold">
-              Support: 7033373598
+            <a href="tel:+919128666600" className="hover:text-[#FACC15] transition-colors font-semibold">
+              Support: +91 91286 66600
             </a>
           </p>
-          <p className="text-xs text-amber-200/90">Manager: Anil Kumar (Support Reference)</p>
+          <p className="text-xs text-amber-200/90">
+            Manager: Anish Kumar &bull;{' '}
+            <a href="https://wa.me/919128666600" target="_blank" rel="noreferrer" className="text-[#FACC15] hover:underline font-bold">
+              WhatsApp Support
+            </a>
+          </p>
           <p className="flex items-center gap-2">
             <Mail className="w-4 h-4 text-[#FACC15] shrink-0" />
             <a href="mailto:chilliexpress.patna@gmail.com" className="hover:text-[#FACC15] transition-colors">

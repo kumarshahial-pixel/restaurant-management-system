@@ -15,10 +15,12 @@ import {
   Truck,
   ChefHat,
   Package,
+  Upload,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useCart } from '../context/CartContext';
 import { useSocket } from '../context/SocketContext';
+import { formatISTDateTime } from '../utils/dateTime';
 
 const TIMELINE_STEPS = [
   { key: 'Order Placed', label: 'Order Placed', icon: ShoppingBag },
@@ -62,6 +64,9 @@ export default function MyOrders() {
   const [loading, setLoading] = useState(true);
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [cancellingId, setCancellingId] = useState(null);
+  const [resubmitOrder, setResubmitOrder] = useState(null);
+  const [newScreenshot, setNewScreenshot] = useState(null);
+  const [resubmitting, setResubmitting] = useState(false);
 
   const { addToCart, clearCart } = useCart();
   const { socket, addToast } = useSocket();
@@ -159,6 +164,31 @@ export default function MyOrders() {
     }
   };
 
+  const handleResubmitQr = async (e) => {
+    e.preventDefault();
+    if (!resubmitOrder || !newScreenshot) return;
+    setResubmitting(true);
+    try {
+      const formData = new FormData();
+      formData.append('paymentScreenshot', newScreenshot);
+      const endpoint =
+        resubmitOrder.paymentStatus === 'Rejected'
+          ? `/orders/${resubmitOrder._id}/resubmit-qr`
+          : `/orders/${resubmitOrder._id}/upload-payment-proof`;
+      const { data } = await api.post(endpoint, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setOrders((prev) => prev.map((o) => (o._id === resubmitOrder._id ? data.order : o)));
+      addToast('Resubmitted', 'Payment screenshot resubmitted for Admin verification.', 'success');
+      setResubmitOrder(null);
+      setNewScreenshot(null);
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Could not resubmit payment screenshot.', 'error');
+    } finally {
+      setResubmitting(false);
+    }
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -223,7 +253,7 @@ export default function MyOrders() {
                       </span>
                     </div>
                     <p className="text-xs text-[#6B4F43] dark:text-zinc-400">
-                      Placed on {new Date(o.createdAt).toLocaleString('en-IN')}
+                      Placed on {formatISTDateTime(o.createdAt)} IST
                       {o.estimatedPrepMinutes && norm !== 'Delivered' && norm !== 'Cancelled' && (
                         <span className="ml-2 inline-flex items-center gap-1 text-emerald-600 font-bold">
                           • <Clock className="w-3 h-3" /> Est. {o.orderType === 'Delivery' ? `${o.estimatedPrepMinutes + 15} mins` : `${o.estimatedPrepMinutes} mins`}
@@ -346,6 +376,44 @@ export default function MyOrders() {
                   </div>
                 )}
 
+                {['QR', 'UPI'].includes(o.paymentMethod) && o.paymentStatus === 'Pending Verification' && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-900 dark:text-amber-200 font-bold">
+                    <span>
+                      {o.paymentMethod} Payment (₹{o.totalAmount}) is <strong>Pending Verification</strong>. It will update to Paid once verified by Admin.
+                    </span>
+                    {!o.paymentScreenshot && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setResubmitOrder(o);
+                          setNewScreenshot(null);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-[#B91C1C] text-white text-xs font-extrabold inline-flex items-center gap-1"
+                      >
+                        <Upload className="w-3.5 h-3.5" /> Upload Payment Screenshot
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {['QR', 'UPI'].includes(o.paymentMethod) && o.paymentStatus === 'Rejected' && (
+                  <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 text-xs space-y-2">
+                    <div className="font-extrabold text-red-700 dark:text-red-300">
+                      UPI QR Payment Rejected{o.paymentVerification?.rejectionReason ? `: ${o.paymentVerification.rejectionReason}` : '.'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setResubmitOrder(o);
+                        setNewScreenshot(null);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-extrabold inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5" /> Upload Corrected Screenshot
+                    </button>
+                  </div>
+                )}
+
                 {/* Action Buttons */}
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#F0E2D6] dark:border-zinc-800">
                   <div className="flex flex-wrap gap-2">
@@ -465,6 +533,43 @@ export default function MyOrders() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {/* Resubmit QR Payment Modal */}
+      {resubmitOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleResubmitQr}
+            className="bg-white dark:bg-[#231510] rounded-3xl max-w-md w-full p-6 space-y-4 border-2 border-[#FACC15]/50 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-xl font-extrabold text-red-600">Resubmit UPI Payment • {resubmitOrder.orderNumber}</h3>
+              <button type="button" onClick={() => setResubmitOrder(null)} className="p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#6B4F43] dark:text-zinc-300">
+              Upload a clear payment screenshot for ₹{resubmitOrder.totalAmount} so our Admin can verify your payment.
+            </p>
+            <div>
+              <label className="text-xs font-bold block mb-1">Payment Screenshot *</label>
+              <input
+                required
+                type="file"
+                accept="image/jpeg,image/jpg,image/png,image/webp"
+                onChange={(e) => setNewScreenshot(e.target.files?.[0] || null)}
+                className="w-full text-xs"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setResubmitOrder(null)} className="px-4 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-bold">
+                Cancel
+              </button>
+              <button type="submit" disabled={resubmitting} className="px-4 py-2 rounded-xl btn-chilli text-xs font-extrabold disabled:opacity-50">
+                {resubmitting ? 'Submitting...' : 'Submit for Verification'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

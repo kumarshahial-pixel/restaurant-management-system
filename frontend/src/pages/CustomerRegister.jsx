@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, UserPlus, User, Mail, Phone, Lock, ArrowRight } from 'lucide-react';
+import { Eye, EyeOff, UserPlus, User, Mail, Phone, Lock, ArrowRight, ShieldCheck, RefreshCw } from 'lucide-react';
 import { motion } from 'framer-motion';
+import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import Logo from '../components/Logo';
@@ -15,6 +16,12 @@ export default function CustomerRegister() {
   const [showPass, setShowPass] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+
+  const [otpSent, setOtpSent] = useState(false);
+  const [otp, setOtp] = useState('');
+  const [cooldown, setCooldown] = useState(0);
+  const [sendingOtp, setSendingOtp] = useState(false);
+
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -22,32 +29,72 @@ export default function CustomerRegister() {
   const { addToast } = useSocket();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
+  const validateFields = () => {
     if (name.trim().length < 2) {
       setError('Please enter your full name.');
-      return;
+      return false;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setError('Please enter a valid email address.');
-      return;
+      return false;
     }
     if (!/^(\+91)?[6-9]\d{9}$/.test(phone.replace(/\s+/g, ''))) {
       setError('Please enter a valid 10-digit Indian mobile number.');
-      return;
+      return false;
     }
     if (password.length < 6) {
       setError('Password must be at least 6 characters.');
-      return;
+      return false;
     }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
-      return;
+      return false;
     }
     if (!acceptedTerms) {
       setError('Please accept the Terms and Conditions to continue.');
+      return false;
+    }
+    return true;
+  };
+
+  const handleSendOtp = async () => {
+    setError('');
+    if (!validateFields()) return;
+    setSendingOtp(true);
+    try {
+      const { data } = await api.post('/auth/send-register-otp', {
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        phone: phone.replace(/\s+/g, ''),
+      });
+      setOtpSent(true);
+      setCooldown(data.cooldownSeconds || 30);
+      addToast('OTP Sent', 'Check your email inbox for the 6-digit verification OTP.', 'success');
+    } catch (err) {
+      setError(err.response?.data?.message || 'Could not send verification OTP. Please try again.');
+    } finally {
+      setSendingOtp(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!validateFields()) return;
+
+    if (!otpSent) {
+      await handleSendOtp();
+      return;
+    }
+
+    if (!/^\d{6}$/.test(otp.trim())) {
+      setError('Please enter the 6-digit verification OTP sent to your email.');
       return;
     }
 
@@ -58,6 +105,7 @@ export default function CustomerRegister() {
         email: email.trim().toLowerCase(),
         phone: phone.replace(/\s+/g, ''),
         password,
+        otp: otp.trim(),
       });
       addToast('Account Created!', `Welcome to Chilli Express, ${user.name}!`, 'success');
       navigate('/');
@@ -114,10 +162,11 @@ export default function CustomerRegister() {
               <User className="w-5 h-5 text-[#9A7B6D] absolute left-4 top-3.5" />
               <input
                 required
+                disabled={otpSent}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Enter your full name"
-                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all"
+                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
             </div>
           </div>
@@ -128,11 +177,12 @@ export default function CustomerRegister() {
               <Mail className="w-5 h-5 text-[#9A7B6D] absolute left-4 top-3.5" />
               <input
                 required
+                disabled={otpSent}
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all"
+                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
             </div>
           </div>
@@ -143,10 +193,11 @@ export default function CustomerRegister() {
               <Phone className="w-5 h-5 text-[#9A7B6D] absolute left-4 top-3.5" />
               <input
                 required
+                disabled={otpSent}
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
                 placeholder="10-digit mobile number (e.g. 9876543210)"
-                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all"
+                className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
             </div>
           </div>
@@ -157,11 +208,12 @@ export default function CustomerRegister() {
               <Lock className="w-5 h-5 text-[#9A7B6D] absolute left-4 top-3.5" />
               <input
                 required
+                disabled={otpSent}
                 type={showPass ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 6 characters"
-                className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all"
+                className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
               <button
                 type="button"
@@ -180,11 +232,12 @@ export default function CustomerRegister() {
               <Lock className="w-5 h-5 text-[#9A7B6D] absolute left-4 top-3.5" />
               <input
                 required
+                disabled={otpSent}
                 type={showConfirm ? 'text' : 'password'}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter your password"
-                className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all"
+                className="w-full pl-12 pr-12 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
               <button
                 type="button"
@@ -197,9 +250,52 @@ export default function CustomerRegister() {
             </div>
           </div>
 
+          {otpSent && (
+            <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#FACC15] space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-extrabold text-[#2D1B14] dark:text-white flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600" /> Email Verification OTP
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtpSent(false);
+                    setOtp('');
+                  }}
+                  className="text-xs font-bold text-red-600 hover:underline"
+                >
+                  Change Details
+                </button>
+              </div>
+              <p className="text-xs text-[#6B4F43] dark:text-zinc-300">
+                Enter the 6-digit OTP sent to <strong>{email}</strong> (valid for 10 minutes).
+              </p>
+              <input
+                required
+                maxLength={6}
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                placeholder="Enter 6-digit OTP"
+                className="w-full px-4 py-3 rounded-xl bg-white dark:bg-zinc-800 border-2 border-[#EAD8C8] dark:border-zinc-700 text-center text-xl font-mono font-extrabold tracking-[0.4em] outline-none focus:border-red-600"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={cooldown > 0 || sendingOtp}
+                  onClick={handleSendOtp}
+                  className="text-xs font-extrabold text-red-600 hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {cooldown > 0 ? `Resend OTP in ${cooldown}s` : sendingOtp ? 'Sending...' : 'Resend OTP'}
+                </button>
+              </div>
+            </div>
+          )}
+
           <label className="flex items-start gap-3 text-sm text-[#4B362E] dark:text-zinc-300 cursor-pointer pt-1">
             <input
               type="checkbox"
+              disabled={otpSent}
               checked={acceptedTerms}
               onChange={(e) => setAcceptedTerms(e.target.checked)}
               className="mt-1 w-4 h-4 accent-red-600 rounded"
@@ -209,11 +305,17 @@ export default function CustomerRegister() {
 
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || sendingOtp}
             className="w-full py-4 rounded-xl btn-chilli font-extrabold text-base sm:text-lg flex items-center justify-center gap-2.5 shadow-lg disabled:opacity-60"
           >
             <UserPlus className="w-5 h-5" />
-            {loading ? 'Creating Account...' : 'Create Account'}
+            {sendingOtp
+              ? 'Sending Verification OTP...'
+              : loading
+              ? 'Verifying & Creating Account...'
+              : otpSent
+              ? 'Verify OTP & Create Account'
+              : 'Send Verification OTP'}
           </button>
         </form>
 

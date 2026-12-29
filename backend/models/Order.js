@@ -24,7 +24,7 @@ const orderSchema = new mongoose.Schema(
     items: [orderItemSchema],
     orderType: {
       type: String,
-      enum: ['Delivery', 'Dine-In', 'Takeaway', 'Table-QR'],
+      enum: ['Delivery', 'Dine-In', 'Takeaway', 'Pickup', 'Table-QR'],
       default: 'Delivery',
     },
     tableNumber: { type: String, default: '' },
@@ -33,6 +33,20 @@ const orderSchema = new mongoose.Schema(
       city: { type: String, default: '' },
       state: { type: String, default: '' },
       pincode: { type: String, default: '' },
+      lat: { type: Number },
+      lng: { type: Number },
+    },
+    deliveryCalculation: {
+      origin: { type: String, default: 'Chilli Express, New Bypass Road, NH-30A, Daniyawan, Patna, Bihar, India' },
+      destination: { type: String, default: '' },
+      distanceKm: { type: Number, default: 0 },
+      estimatedMinutes: { type: Number, default: 0 },
+      distanceSource: { type: String, default: '' },
+      slabLabel: { type: String, default: '' },
+      minOrderRequired: { type: Number, default: 0 },
+      deliveryCharge: { type: Number, default: 0 },
+      isDeliverable: { type: Boolean, default: true },
+      meetsMinOrder: { type: Boolean, default: true },
     },
     subtotal: { type: Number, required: true },
     gstAmount: { type: Number, required: true, default: 0 },
@@ -47,17 +61,53 @@ const orderSchema = new mongoose.Schema(
     totalAmount: { type: Number, required: true },
     paymentMethod: {
       type: String,
-      enum: ['Razorpay', 'COD'],
+      enum: ['Razorpay', 'COD', 'QR', 'UPI'],
       required: true,
     },
     paymentStatus: {
       type: String,
-      enum: ['Pending', 'Paid', 'Failed', 'Refunded'],
+      enum: ['Pending', 'Pending Verification', 'Paid', 'Rejected', 'Failed', 'Refunded'],
       default: 'Pending',
     },
     razorpayOrderId: { type: String, default: '' },
     razorpayPaymentId: { type: String, default: '' },
     razorpaySignature: { type: String, default: '' },
+    upiPaymentRef: { type: String, default: '' },
+    upiIdUsed: { type: String, default: '' },
+    upiAppSelected: { type: String, default: '' },
+    utrNumber: { type: String, default: '', trim: true },
+    paymentScreenshot: { type: String, default: '' },
+    paymentSubmittedAt: { type: Date },
+    paymentVerification: {
+      status: {
+        type: String,
+        enum: ['Not Applicable', 'Pending Verification', 'Verified', 'Rejected'],
+        default: 'Not Applicable',
+      },
+      verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      verifiedByName: { type: String, default: '' },
+      verifiedAt: { type: Date },
+      rejectionReason: { type: String, default: '' },
+      history: [
+        {
+          action: { type: String, required: true },
+          by: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+          byName: { type: String, default: '' },
+          reason: { type: String, default: '' },
+          at: { type: Date, default: Date.now },
+        },
+      ],
+    },
+    receiptEmail: {
+      status: {
+        type: String,
+        enum: ['Not Sent', 'Sent', 'Failed'],
+        default: 'Not Sent',
+      },
+      sentAt: { type: Date },
+      error: { type: String, default: '' },
+      attempts: { type: Number, default: 0 },
+    },
     status: {
       type: String,
       enum: [
@@ -84,6 +134,8 @@ const orderSchema = new mongoose.Schema(
       {
         status: String,
         updatedAt: { type: Date, default: Date.now },
+        updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        updatedByName: { type: String, default: '' },
         note: String,
       },
     ],
@@ -95,5 +147,6 @@ orderSchema.index({ user: 1, createdAt: -1 });
 orderSchema.index({ status: 1, createdAt: -1 });
 orderSchema.index({ createdAt: -1 });
 orderSchema.index({ razorpayOrderId: 1 });
+orderSchema.index({ utrNumber: 1 });
 
 module.exports = mongoose.model('Order', orderSchema);

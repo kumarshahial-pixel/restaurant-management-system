@@ -16,9 +16,11 @@ import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 
-const SUPPORT_PHONE = '7033373598';
-const WHATSAPP_URL = 'https://wa.me/917033373598';
-const MANAGER_NAME = 'Anil Kumar';
+const SUPPORT_PHONE = '+91 91286 66600';
+const SUPPORT_TEL = '+919128666600';
+const WHATSAPP_URL = 'https://wa.me/919128666600';
+const MANAGER_NAME = 'Anish Kumar';
+const SUPPORT_EMAIL = 'chilliexpress.patna@gmail.com';
 
 const ISSUE_CATEGORIES = [
   'Order Not Received',
@@ -45,7 +47,7 @@ const FAQS = [
   },
   {
     q: 'When can I cancel an order or request a refund?',
-    a: 'You can cancel an order directly from My Orders while it is in "Order Placed" or "Confirmed" status. Once food preparation begins, please call Customer Support at 7033373598 for assistance.',
+    a: 'You can cancel an order directly from My Orders while it is in "Order Placed" or "Confirmed" status. Once food preparation begins, please call Customer Support at +91 91286 66600 for assistance.',
   },
 ];
 
@@ -113,7 +115,7 @@ export default function CustomerSupport() {
 
         <div className="flex flex-wrap gap-3">
           <a
-            href={`tel:${SUPPORT_PHONE}`}
+            href={`tel:${SUPPORT_TEL}`}
             className="px-5 py-3 rounded-xl bg-[#FACC15] text-[#2D1B14] font-extrabold text-sm inline-flex items-center gap-2 hover:brightness-95 shadow-lg"
           >
             <Phone className="w-4 h-4" /> Call Customer Support
@@ -141,9 +143,11 @@ export default function CustomerSupport() {
         <div className="p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-2 shadow-xs">
           <Phone className="w-7 h-7 text-red-600" />
           <h2 className="font-extrabold text-lg text-[#2D1B14] dark:text-white">Customer Support</h2>
-          <p className="text-2xl font-extrabold text-red-600">{SUPPORT_PHONE}</p>
+          <a href={`tel:${SUPPORT_TEL}`} className="text-2xl font-extrabold text-red-600 hover:underline block">
+            {SUPPORT_PHONE}
+          </a>
           <p className="text-xs text-[#6B4F43] dark:text-zinc-400">
-            Restaurant: <strong>Chilli Express</strong> • Call or WhatsApp for quick order help.
+            Email: <a href={`mailto:${SUPPORT_EMAIL}`} className="text-red-600 font-bold hover:underline">{SUPPORT_EMAIL}</a>
           </p>
         </div>
 

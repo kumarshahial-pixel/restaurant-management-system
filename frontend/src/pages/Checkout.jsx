@@ -11,11 +11,22 @@ import {
   Store,
   AlertTriangle,
   Percent,
+  QrCode,
+  Upload,
+  Copy,
+  RefreshCw,
+  Navigation,
+  Download,
+  Clock,
+  Smartphone,
+  ExternalLink,
+  CheckCircle2,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
+import { resolveMediaUrl } from '../utils/dateTime';
 
 export default function Checkout() {
   const { cartItems, subtotal, clearCart, tableNumber } = useCart();
@@ -32,10 +43,18 @@ export default function Checkout() {
     city: user?.address?.city || 'Patna',
     state: user?.address?.state || 'Bihar',
     pincode: user?.address?.pincode || '801304',
+    lat: null,
+    lng: null,
   });
+  const [locating, setLocating] = useState(false);
+  const [locationNote, setLocationNote] = useState('');
 
   const [deliveryInfo, setDeliveryInfo] = useState({
+    origin: 'Chilli Express, New Bypass Road, NH-30A, Daniyawan, Patna, Bihar, India',
+    destination: '',
+    coords: null,
     distanceKm: 1.2,
+    estimatedMinutes: 25,
     slabLabel: '00–02 KM',
     minOrderRequired: 199,
     deliveryCharge: 40,
@@ -51,11 +70,36 @@ export default function Checkout() {
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState(0);
   const [redeemPoints, setRedeemPoints] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('Razorpay');
+  const [paymentMethod, setPaymentMethod] = useState('UPI');
   const [instructions, setInstructions] = useState('');
-  const [settings, setSettings] = useState({ gstPercent: 0, deliveryCharge: 40 });
+  const [settings, setSettings] = useState({ gstPercent: 0, deliveryCharge: 40, upiPayment: {} });
+  const [paymentScreenshot, setPaymentScreenshot] = useState(null);
+  const [screenshotPreview, setScreenshotPreview] = useState('');
+
+  const [activeUpiSession, setActiveUpiSession] = useState(null); // { order, upiPayment }
+  const [selectedUpiApp, setSelectedUpiApp] = useState('');
+  const [upiLaunchNote, setUpiLaunchNote] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
+
+  const [captcha, setCaptcha] = useState({ captchaId: '', svgDataUrl: '' });
+  const [captchaInput, setCaptchaInput] = useState('');
+  const [loadingCaptcha, setLoadingCaptcha] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const loadCaptcha = async () => {
+    setLoadingCaptcha(true);
+    try {
+      const { data } = await api.get('/orders/captcha');
+      setCaptcha({ captchaId: data.captchaId, svgDataUrl: data.svgDataUrl });
+      setCaptchaInput('');
+    } catch {
+      // ignore transient
+    } finally {
+      setLoadingCaptcha(false);
+    }
+  };
 
   useEffect(() => {
     if (!user) {
@@ -65,6 +109,7 @@ export default function Checkout() {
     api.get('/admin/settings').then(({ data }) => {
       if (data) setSettings(data);
     }).catch(() => {});
+    loadCaptcha();
   }, [user, navigate]);
 
   const checkDelivery = async () => {
@@ -88,16 +133,135 @@ export default function Checkout() {
     if (!user) return;
     const timer = setTimeout(() => {
       checkDelivery();
-    }, 300);
+    }, 350);
     return () => clearTimeout(timer);
-  }, [orderType, address.pincode, address.street, subtotal, user]);
+  }, [orderType, address.pincode, address.street, address.city, address.lat, address.lng, subtotal, user]);
+
+  const handleUseCurrentLocation = () => {
+    setLocationNote('');
+    if (!window.isSecureContext) {
+      setLocationNote('Location access requires a secure HTTPS connection (or localhost). Please enter your delivery address manually.');
+      return;
+    }
+    if (!navigator.geolocation) {
+      setLocationNote('Geolocation is not supported by your browser. Please enter your address manually.');
+      return;
+    }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude } = pos.coords;
+        try {
+          const { data } = await api.post('/orders/reverse-geocode', {
+            lat: latitude,
+            lng: longitude,
+          });
+          setAddress((prev) => ({
+            ...prev,
+            street: data.street || prev.street || '',
+            city: data.city || '',
+            state: data.state || '',
+            pincode: data.pincode || '',
+            lat: latitude,
+            lng: longitude,
+          }));
+          setLocationNote('Current location detected! Please review and edit the address fields below if needed.');
+        } catch (revErr) {
+          setAddress((prev) => ({ ...prev, lat: latitude, lng: longitude }));
+          setLocationNote(
+            revErr.response?.data?.message ||
+              'GPS coordinates captured, but readable address lookup failed. Please enter your street, city, state, and PIN code manually.'
+          );
+        } finally {
+          setLocating(false);
+        }
+      },
+      (geoErr) => {
+        setLocating(false);
+        if (geoErr.code === 1) {
+          setLocationNote('Location permission was denied. Please allow location access in browser settings or enter your delivery address manually.');
+        } else if (geoErr.code === 2) {
+          setLocationNote('Your GPS location is currently unavailable. Please enter your delivery address manually.');
+        } else if (geoErr.code === 3) {
+          setLocationNote('Location request timed out. Please try again or enter your delivery address manually.');
+        } else {
+          setLocationNote('Unable to detect current location. Please enter your delivery address manually.');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  };
+
+  const handleDownloadQr = async () => {
+    const qrSrc = activeUpiSession?.upiPayment?.dynamicQrDataUrl || resolveMediaUrl(settings?.upiPayment?.qrCodeUrl);
+    if (!qrSrc) return;
+    try {
+      const resp = await fetch(qrSrc);
+      const blob = await resp.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ChilliExpress-${activeUpiSession?.order?.orderNumber || 'UPI'}-QR.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      window.open(qrSrc, '_blank', 'noreferrer');
+    }
+  };
+
+  const handleLaunchUpiApp = (appName, deepLink) => {
+    setSelectedUpiApp(appName);
+    setUpiLaunchNote('');
+    if (!deepLink) {
+      setUpiLaunchNote(`Unable to launch ${appName}. Please scan the Dynamic QR Code below or pay using UPI ID.`);
+      return;
+    }
+    try {
+      window.location.href = deepLink;
+      setTimeout(() => {
+        setUpiLaunchNote(
+          `Opened ${appName} for ₹${activeUpiSession?.upiPayment?.exactAmount}. If you are on a desktop or the app did not open, scan the Dynamic QR Code below with any UPI app, then upload your payment screenshot.`
+        );
+      }, 900);
+    } catch {
+      setUpiLaunchNote(`Could not open ${appName} automatically. Please scan the Dynamic QR Code below.`);
+    }
+  };
+
+  const handleUploadProofForOrder = async (e) => {
+    e.preventDefault();
+    if (!activeUpiSession?.order?._id || !paymentScreenshot) {
+      setError('Please select a payment screenshot to upload.');
+      return;
+    }
+    setUploadingProof(true);
+    setError('');
+    try {
+      const formData = new FormData();
+      formData.append('paymentScreenshot', paymentScreenshot);
+      if (selectedUpiApp) formData.append('upiAppSelected', selectedUpiApp);
+      const { data } = await api.post(`/orders/${activeUpiSession.order._id}/upload-payment-proof`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      addToast('Screenshot Uploaded', 'Payment status: Pending Verification. Redirecting...', 'success');
+      navigate(`/order-confirmation/${data.order._id}`);
+    } catch (err) {
+      setError(err.response?.data?.message || 'Failed to upload payment screenshot.');
+    } finally {
+      setUploadingProof(false);
+    }
+  };
 
   const pointsDiscount = redeemPoints ? Math.min(user?.loyaltyPoints || 0, Math.floor(subtotal * 0.2)) : 0;
   const bulkDiscount = orderType === 'Delivery' ? deliveryInfo.bulkDiscount || 0 : 0;
   const totalDiscount = bulkDiscount + couponDiscount + pointsDiscount;
   const taxableAmount = Math.max(0, subtotal - totalDiscount);
   const gst = Math.round((taxableAmount * (settings.gstPercent || 0)) / 100);
-  const delivery = orderType === 'Delivery' ? Number(deliveryInfo.deliveryCharge ?? 40) : 0;
+  const freeDeliveryThreshold = Number(settings.freeDeliveryThreshold ?? deliveryInfo.freeDeliveryThreshold ?? 1000);
+  const isFreeDelivery = orderType === 'Delivery' && subtotal >= freeDeliveryThreshold;
+  const delivery = orderType === 'Delivery' ? (isFreeDelivery ? 0 : Number(deliveryInfo.deliveryCharge ?? settings.deliveryCharge ?? 40)) : 0;
   const grandTotal = Math.max(1, Math.round(taxableAmount + gst + delivery));
 
   const applyCoupon = async () => {
@@ -133,6 +297,11 @@ export default function Checkout() {
       }
     }
 
+    if (!captcha.captchaId || !captchaInput.trim()) {
+      setError('Please enter the CAPTCHA verification code.');
+      return;
+    }
+
     setLoading(true);
     try {
       const { data } = await api.post('/orders', {
@@ -146,6 +315,8 @@ export default function Checkout() {
         specialInstructions: instructions,
         customerName,
         customerPhone: cleanPhone,
+        captchaId: captcha.captchaId,
+        captchaInput: captchaInput.trim(),
       });
 
       if (paymentMethod === 'COD') {
@@ -156,66 +327,207 @@ export default function Checkout() {
         return;
       }
 
-      if (!window.Razorpay) {
-        setError('Razorpay SDK failed to load. Please refresh or choose Cash on Delivery.');
-        setLoading(false);
-        return;
-      }
-
-      const options = {
-        key: data.razorpayKeyId,
-        amount: data.razorpayOrder.amount,
-        currency: 'INR',
-        name: 'Chilli Express',
-        description: `Order ${data.orderNumber}`,
-        order_id: data.razorpayOrder.id,
-        handler: async (response) => {
-          try {
-            const verifyRes = await api.post('/orders/verify-payment', {
-              razorpay_order_id: response.razorpay_order_id,
-              razorpay_payment_id: response.razorpay_payment_id,
-              razorpay_signature: response.razorpay_signature,
-            });
-            clearCart();
-            await fetchMe();
-            addToast('Payment Verified!', `Order ${verifyRes.data.order.orderNumber} confirmed!`, 'success');
-            navigate(`/order-confirmation/${verifyRes.data.order._id}`);
-          } catch (verErr) {
-            setError(verErr.response?.data?.message || 'Payment verification failed');
-          }
-        },
-        modal: {
-          ondismiss: async () => {
-            await api.post('/orders/payment-failed', {
-              razorpay_order_id: data.razorpayOrder.id,
-              reason: 'User closed Razorpay checkout',
-            });
-            setError('Payment was cancelled. You can retry or switch to Cash on Delivery.');
-          },
-        },
-        prefill: {
-          name: customerName,
-          email: user?.email,
-          contact: cleanPhone,
-        },
-        theme: { color: '#B91C1C' },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.on('payment.failed', async (resp) => {
-        await api.post('/orders/payment-failed', {
-          razorpay_order_id: data.razorpayOrder.id,
-          reason: resp.error?.description,
-        });
-        setError(resp.error?.description || 'Payment failed. Please retry.');
-      });
-      rzp.open();
+      // UPI or Dynamic QR: order is saved with exact total & Pending Verification; show mobile UPI + Dynamic QR payment screen
+      clearCart();
+      await fetchMe();
+      setActiveUpiSession({ order: data.order, upiPayment: data.upiPayment });
+      addToast(
+        'Order Created — Complete UPI Payment',
+        `Order ${data.order.orderNumber} • Payable: ₹${data.order.totalAmount}`,
+        'info'
+      );
     } catch (err) {
       setError(err.response?.data?.message || 'Could not place order');
+      loadCaptcha();
     } finally {
       setLoading(false);
     }
   };
+
+  if (activeUpiSession) {
+    const { order, upiPayment } = activeUpiSession;
+    const upiApps = [
+      { id: 'Google Pay', label: 'Google Pay (GPay)', color: 'bg-blue-600 hover:bg-blue-700', link: upiPayment?.appLinks?.gpay },
+      { id: 'PhonePe', label: 'PhonePe', color: 'bg-purple-700 hover:bg-purple-800', link: upiPayment?.appLinks?.phonepe },
+      { id: 'Paytm', label: 'Paytm', color: 'bg-sky-600 hover:bg-sky-700', link: upiPayment?.appLinks?.paytm },
+      { id: 'BHIM UPI', label: 'BHIM UPI', color: 'bg-orange-600 hover:bg-orange-700', link: upiPayment?.appLinks?.bhim },
+      { id: 'Other UPI', label: 'Other UPI Apps', color: 'bg-[#2D1B14] hover:bg-red-700', link: upiPayment?.appLinks?.other },
+    ];
+
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+        <div className="rounded-3xl bg-white dark:bg-[#231510] border-2 border-[#FACC15]/60 shadow-2xl overflow-hidden">
+          <div className="p-6 sm:p-8 bg-gradient-to-r from-[#2D1B14] via-[#7F1D1D] to-[#B91C1C] text-white flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <span className="inline-block px-3 py-1 rounded-full bg-[#FACC15] text-[#2D1B14] text-xs font-extrabold uppercase">
+                Pending Verification
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-extrabold mt-2">Complete Your UPI Payment</h1>
+              <p className="text-xs sm:text-sm text-amber-100 mt-1">
+                Order ID: <strong>{order.orderNumber}</strong> &bull; Ref: <strong>{upiPayment?.paymentRef}</strong>
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-xs uppercase text-amber-200 font-bold">Exact Amount Payable</p>
+              <p className="text-3xl sm:text-4xl font-extrabold text-[#FACC15]">₹{upiPayment?.exactAmount}</p>
+            </div>
+          </div>
+
+          <div className="p-6 sm:p-8 space-y-8">
+            {error && (
+              <div className="p-4 rounded-xl bg-red-50 dark:bg-red-950/50 border-2 border-red-300 text-red-700 dark:text-red-300 text-sm font-bold">
+                {error}
+              </div>
+            )}
+
+            {/* Mobile UPI App Selection */}
+            <div className="space-y-3">
+              <h2 className="text-lg font-extrabold flex items-center gap-2 text-[#2D1B14] dark:text-white">
+                <Smartphone className="w-5 h-5 text-red-600" /> Pay via UPI App (Mobile)
+              </h2>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                {upiApps.map((app) => (
+                  <button
+                    key={app.id}
+                    type="button"
+                    onClick={() => handleLaunchUpiApp(app.id, app.link)}
+                    className={`${app.color} text-white p-3.5 rounded-2xl font-extrabold text-xs flex flex-col items-center justify-center gap-2 shadow-md transition-transform hover:-translate-y-0.5`}
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span className="text-center">{app.label}</span>
+                  </button>
+                ))}
+              </div>
+              {upiLaunchNote && (
+                <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  {upiLaunchNote}
+                </div>
+              )}
+            </div>
+
+            {/* Dynamic Order-Specific QR Code */}
+            <div className="grid md:grid-cols-2 gap-6 items-center p-5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800">
+              <div className="bg-white p-5 rounded-2xl border border-[#EAD8C8] flex flex-col items-center justify-center text-center space-y-2.5">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-[#2D1B14]">
+                  {upiPayment?.merchantName || 'Chilli Express'}
+                </p>
+                {upiPayment?.dynamicQrDataUrl ? (
+                  <img
+                    src={upiPayment.dynamicQrDataUrl}
+                    alt="Dynamic Order UPI QR Code"
+                    className="w-48 h-48 object-contain rounded-xl"
+                  />
+                ) : (
+                  <div className="w-48 h-48 flex items-center justify-center text-xs text-zinc-500">
+                    Dynamic QR unavailable
+                  </div>
+                )}
+                <p className="text-sm font-extrabold text-[#2D1B14]">
+                  Scan &amp; Pay Exact: <span className="text-red-600">₹{upiPayment?.exactAmount}</span>
+                </p>
+                {upiPayment?.dynamicQrDataUrl && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadQr}
+                    className="px-4 py-2 rounded-xl bg-[#2D1B14] hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download QR
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <span className="font-bold uppercase text-[#785C50] block">Restaurant UPI ID</span>
+                  <div className="mt-1 flex items-center gap-2">
+                    <code className="px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 font-extrabold text-sm text-red-600">
+                      {upiPayment?.upiId}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(upiPayment?.upiId || '');
+                        addToast('Copied', 'UPI ID copied to clipboard!', 'success');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#2D1B14] text-white hover:bg-red-700 font-bold inline-flex items-center gap-1"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div><strong>Order ID:</strong> {order.orderNumber}</div>
+                <div><strong>Payment Ref:</strong> {upiPayment?.paymentRef}</div>
+                <p className="text-[#4B362E] dark:text-zinc-300 leading-relaxed">{upiPayment?.instructions}</p>
+
+                <div className="p-3 rounded-xl bg-amber-100/80 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 font-bold">
+                  Payment status remains <strong>Pending Verification</strong> until our Admin verifies the actual transaction in the restaurant&apos;s bank/UPI account.
+                </div>
+              </div>
+            </div>
+
+            {/* Screenshot Proof Upload (Optional) */}
+            <form onSubmit={handleUploadProofForOrder} className="space-y-4 pt-2 border-t border-[#EAD8C8] dark:border-zinc-800">
+              <h3 className="text-base font-extrabold flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" /> Upload Payment Screenshot (Optional)
+              </h3>
+              <p className="text-xs text-[#6B4F43] dark:text-zinc-400">
+                Uploading a screenshot helps our team verify faster, or you can continue without a screenshot and our Admin will verify directly in the bank/UPI account.
+              </p>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="px-5 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-dashed border-red-400 text-xs font-extrabold flex items-center gap-2 cursor-pointer hover:bg-red-50 dark:hover:bg-zinc-800">
+                  <Upload className="w-4 h-4 text-red-600" />
+                  <span>{paymentScreenshot ? 'Replace Screenshot' : 'Choose Payment Screenshot (Optional)'}</span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/jpg,image/png,image/webp"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setPaymentScreenshot(file);
+                      setScreenshotPreview(URL.createObjectURL(file));
+                    }}
+                    className="hidden"
+                  />
+                </label>
+
+                {screenshotPreview && (
+                  <div className="flex items-center gap-3">
+                    <img src={screenshotPreview} alt="Preview" className="w-20 h-20 rounded-xl object-cover border-2 border-emerald-500" />
+                    <span className="text-xs font-bold text-emerald-600">{paymentScreenshot?.name}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-3 pt-2">
+                {paymentScreenshot && (
+                  <button
+                    type="submit"
+                    disabled={uploadingProof}
+                    className="px-6 py-3.5 rounded-xl btn-chilli font-extrabold text-sm inline-flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <Upload className="w-4 h-4" />
+                    {uploadingProof ? 'Uploading Proof...' : 'Submit Payment Screenshot'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate(`/order-confirmation/${order._id}`)}
+                  className={`px-6 py-3.5 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 ${
+                    paymentScreenshot
+                      ? 'bg-zinc-100 dark:bg-zinc-800 text-xs hover:bg-zinc-200 dark:hover:bg-zinc-700'
+                      : 'btn-chilli'
+                  }`}
+                >
+                  Continue Without Screenshot (Pending Verification)
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (cartItems.length === 0) {
     return (
@@ -308,59 +620,126 @@ export default function Checkout() {
 
             {orderType === 'Delivery' && (
               <div className="space-y-4 pt-2 border-t border-[#F0E2D6] dark:border-zinc-800">
-                <div className="grid sm:grid-cols-2 gap-3">
-                  <div className="sm:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-[#2D1B14] dark:text-white">Delivery Location</h3>
+                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">
+                      Origin: Chilli Express, New Bypass Road, NH-30A, Daniyawan, Patna, Bihar
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={locating}
+                    onClick={handleUseCurrentLocation}
+                    className="px-4 py-2 rounded-xl bg-[#2D1B14] hover:bg-red-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+                  >
+                    <Navigation className="w-3.5 h-3.5 text-[#FACC15]" />
+                    {locating ? 'Detecting Location...' : 'Use My Current Location'}
+                  </button>
+                </div>
+
+                {locationNote && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                    {locationNote}
+                  </div>
+                )}
+
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-3">
                     <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">
-                      Full Delivery Address / Landmark
+                      House No., Street, Landmark *
                     </label>
                     <input
                       required
                       value={address.street}
-                      onChange={(e) => setAddress({ ...address, street: e.target.value })}
+                      onChange={(e) => setAddress({ ...address, street: e.target.value, lat: null, lng: null })}
                       placeholder="House/Street, Landmark near NH-30A, Daniyawan..."
                       className="w-full px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm outline-none focus:border-red-600"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">City</label>
+                    <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">City *</label>
                     <input
                       required
                       value={address.city}
-                      onChange={(e) => setAddress({ ...address, city: e.target.value })}
+                      onChange={(e) => setAddress({ ...address, city: e.target.value, lat: null, lng: null })}
                       placeholder="City (e.g. Patna)"
                       className="w-full px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm outline-none focus:border-red-600"
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">PIN Code</label>
+                    <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">State *</label>
+                    <input
+                      required
+                      value={address.state}
+                      onChange={(e) => setAddress({ ...address, state: e.target.value, lat: null, lng: null })}
+                      placeholder="State (e.g. Bihar)"
+                      className="w-full px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm outline-none focus:border-red-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-bold text-[#6B4F43] dark:text-zinc-400 mb-1 block">PIN Code *</label>
                     <input
                       required
                       maxLength={6}
                       value={address.pincode}
-                      onChange={(e) => setAddress({ ...address, pincode: e.target.value.replace(/\D/g, '') })}
+                      onChange={(e) =>
+                        setAddress({ ...address, pincode: e.target.value.replace(/\D/g, ''), lat: null, lng: null })
+                      }
                       placeholder="6-digit PIN (e.g. 801304)"
                       className="w-full px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm outline-none focus:border-red-600"
                     />
                   </div>
                 </div>
 
-                {/* Distance & Minimum Order Status Box */}
+                {/* Interactive Map Preview when coordinates are available */}
+                {(address.lat || deliveryInfo.coords?.lat) && (
+                  <div className="rounded-2xl overflow-hidden border border-[#EAD8C8] dark:border-zinc-700 h-44 bg-zinc-100 dark:bg-zinc-900">
+                    {(() => {
+                      const mapLat = address.lat || deliveryInfo.coords.lat;
+                      const mapLng = address.lng || deliveryInfo.coords.lng;
+                      const bbox = `${mapLng - 0.01},${mapLat - 0.01},${mapLng + 0.01},${mapLat + 0.01}`;
+                      return (
+                        <iframe
+                          title="Selected Delivery Location Map"
+                          className="w-full h-full border-0"
+                          loading="lazy"
+                          src={`https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${mapLat},${mapLng}`}
+                        />
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {/* Road Distance & Minimum Order Status Box */}
                 <div
-                  className={`p-4 rounded-xl border-2 text-sm space-y-1.5 ${
+                  className={`p-4 rounded-xl border-2 text-sm space-y-2 ${
                     deliveryBlocked
                       ? 'bg-red-50 dark:bg-red-950/40 border-red-300 dark:border-red-800 text-red-800 dark:text-red-200'
                       : 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between font-extrabold">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold">
                     <span className="flex items-center gap-1.5">
                       {deliveryBlocked ? <AlertTriangle className="w-4 h-4" /> : <Truck className="w-4 h-4" />}
                       {checkingDelivery
-                        ? 'Calculating delivery distance...'
-                        : `Distance: ~${deliveryInfo.distanceKm} KM (${deliveryInfo.slabLabel})`}
+                        ? 'Calculating road distance...'
+                        : deliveryInfo.distanceKm !== null
+                        ? `Road Distance: ${deliveryInfo.distanceKm} KM (${deliveryInfo.slabLabel})`
+                        : 'Road Distance Unavailable'}
                     </span>
                     {deliveryInfo.isDeliverable && (
                       <span>Min Order: ₹{deliveryInfo.minOrderRequired}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4 text-xs font-bold">
+                    {deliveryInfo.estimatedMinutes && deliveryInfo.isDeliverable && (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" /> Est. Delivery: ~{deliveryInfo.estimatedMinutes} mins
+                      </span>
+                    )}
+                    {deliveryInfo.isDeliverable && deliveryInfo.deliveryCharge !== null && (
+                      <span>Delivery Charge: ₹{deliveryInfo.deliveryCharge}</span>
                     )}
                   </div>
                   <p className="text-xs font-semibold">{deliveryInfo.message}</p>
@@ -423,40 +802,109 @@ export default function Checkout() {
             )}
           </div>
 
-          {/* 3. Payment Method */}
+          {/* 3. Payment Method (UPI, Dynamic QR, COD — Razorpay hidden from customer UI) */}
           <div className="p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-4 shadow-sm">
             <h2 className="font-extrabold text-lg text-[#2D1B14] dark:text-white">3. Payment Method</h2>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod('Razorpay')}
-                className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
-                  paymentMethod === 'Razorpay'
-                    ? 'border-red-600 bg-red-50 dark:bg-red-950/30'
-                    : 'border-[#EAD8C8] dark:border-zinc-700'
-                }`}
-              >
-                <CreditCard className="w-6 h-6 text-red-600 shrink-0" />
-                <div>
-                  <p className="font-extrabold text-sm">Razorpay Online</p>
-                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400">UPI, Cards, NetBanking &amp; Wallets</p>
-                </div>
-              </button>
+            <div className="grid sm:grid-cols-3 gap-3">
+              {(settings?.upiPayment?.isEnabled ?? true) && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('UPI')}
+                  className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
+                    paymentMethod === 'UPI'
+                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
+                      : 'border-[#EAD8C8] dark:border-zinc-700'
+                  }`}
+                >
+                  <Smartphone className="w-6 h-6 text-red-600 shrink-0" />
+                  <div>
+                    <p className="font-extrabold text-sm">UPI Payment</p>
+                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">GPay, PhonePe, Paytm, BHIM</p>
+                  </div>
+                </button>
+              )}
+
+              {(settings?.upiPayment?.isEnabled ?? true) && (
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('QR')}
+                  className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
+                    paymentMethod === 'QR'
+                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
+                      : 'border-[#EAD8C8] dark:border-zinc-700'
+                  }`}
+                >
+                  <QrCode className="w-6 h-6 text-[#B91C1C] shrink-0" />
+                  <div>
+                    <p className="font-extrabold text-sm">Dynamic UPI QR</p>
+                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Scan exact ₹{grandTotal} QR</p>
+                  </div>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setPaymentMethod('COD')}
                 className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
                   paymentMethod === 'COD'
-                    ? 'border-red-600 bg-red-50 dark:bg-red-950/30'
+                    ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
                     : 'border-[#EAD8C8] dark:border-zinc-700'
                 }`}
               >
                 <Banknote className="w-6 h-6 text-emerald-600 shrink-0" />
                 <div>
-                  <p className="font-extrabold text-sm">Cash on Delivery / Pickup</p>
-                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Pay via cash or UPI on arrival</p>
+                  <p className="font-extrabold text-sm">Cash on Delivery</p>
+                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Pay on arrival / pickup</p>
                 </div>
               </button>
+            </div>
+
+            {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (
+              <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 text-xs space-y-1.5">
+                <p className="font-extrabold text-[#2D1B14] dark:text-[#FACC15]">
+                  {paymentMethod === 'UPI'
+                    ? 'Mobile UPI App & Dynamic QR Ready'
+                    : 'Order-Specific Dynamic UPI QR Code'}
+                </p>
+                <p className="text-[#4B362E] dark:text-zinc-300">
+                  Click <strong>Proceed to Pay ₹{grandTotal}</strong> below to generate your unique order reference, launch Google Pay / PhonePe / Paytm / BHIM (or scan the exact-amount QR code), and upload your payment screenshot.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* 4. Security CAPTCHA Verification */}
+          <div className="p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-4 shadow-sm">
+            <h2 className="font-extrabold text-lg text-[#2D1B14] dark:text-white flex items-center gap-2">
+              <ShieldCheck className="w-5 h-5 text-red-600" /> 4. Security Verification (CAPTCHA)
+            </h2>
+            <div className="flex flex-wrap items-center gap-4">
+              {captcha.svgDataUrl ? (
+                <img
+                  src={captcha.svgDataUrl}
+                  alt="CAPTCHA Challenge"
+                  className="h-14 rounded-xl border-2 border-[#FACC15]/50 shadow-sm select-none"
+                />
+              ) : (
+                <div className="h-14 w-52 rounded-xl bg-zinc-200 dark:bg-zinc-800 animate-pulse" />
+              )}
+              <button
+                type="button"
+                disabled={loadingCaptcha}
+                onClick={loadCaptcha}
+                className="px-3.5 py-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-xs font-extrabold inline-flex items-center gap-1.5 hover:border-red-600"
+              >
+                <RefreshCw className={`w-4 h-4 text-red-600 ${loadingCaptcha ? 'animate-spin' : ''}`} />
+                Refresh CAPTCHA
+              </button>
+              <input
+                required
+                value={captchaInput}
+                onChange={(e) => setCaptchaInput(e.target.value.toUpperCase())}
+                placeholder="Enter code shown"
+                maxLength={8}
+                className="flex-1 min-w-[180px] px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#EAD8C8] dark:border-zinc-700 text-base font-mono font-extrabold uppercase tracking-widest outline-none focus:border-red-600"
+              />
             </div>
           </div>
         </div>
@@ -477,7 +925,7 @@ export default function Checkout() {
 
           <div className="space-y-2 text-sm">
             <div className="flex justify-between">
-              <span>Item Total</span>
+              <span>Food Subtotal</span>
               <span className="font-bold">₹{subtotal}</span>
             </div>
             {bulkDiscount > 0 && (
@@ -504,12 +952,36 @@ export default function Checkout() {
                 <span>₹{gst}</span>
               </div>
             )}
+            {orderType === 'Delivery' && deliveryInfo.distanceKm !== null && (
+              <div className="flex justify-between text-xs text-[#6B4F43] dark:text-zinc-400">
+                <span>Delivery Distance</span>
+                <span className="font-bold">{deliveryInfo.distanceKm} KM</span>
+              </div>
+            )}
             <div className="flex justify-between">
-              <span>Delivery Charges</span>
-              <span className="font-bold">{delivery === 0 ? '₹0 (Pickup/Dine-In)' : `₹${delivery}`}</span>
+              <span>Delivery Charge</span>
+              <span className={`font-bold ${isFreeDelivery ? 'text-emerald-600' : ''}`}>
+                {orderType !== 'Delivery'
+                  ? '₹0 (Pickup / Dine-In)'
+                  : isFreeDelivery
+                  ? 'Free Delivery (₹0)'
+                  : `₹${delivery}`}
+              </span>
             </div>
+
+            {isFreeDelivery && deliveryInfo.isDeliverable && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold text-center">
+                Congratulations! You got FREE Delivery.
+              </div>
+            )}
+            {orderType === 'Delivery' && !isFreeDelivery && (
+              <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                Add ₹{freeDeliveryThreshold - subtotal} more to get FREE Delivery!
+              </div>
+            )}
+
             <div className="pt-3 border-t border-[#F0E2D6] dark:border-zinc-800 flex justify-between text-xl font-extrabold text-[#2D1B14] dark:text-white">
-              <span>Grand Total</span>
+              <span>Final Payable Amount</span>
               <span className="text-red-600">₹{grandTotal}</span>
             </div>
           </div>
@@ -524,8 +996,8 @@ export default function Checkout() {
               ? 'Processing...'
               : deliveryBlocked
               ? 'Minimum Order Not Met'
-              : paymentMethod === 'Razorpay'
-              ? `Pay ₹${grandTotal} with Razorpay`
+              : paymentMethod === 'UPI' || paymentMethod === 'QR'
+              ? `Proceed to Pay ₹${grandTotal}`
               : `Confirm Order • ₹${grandTotal}`}
           </button>
         </div>

@@ -1,3 +1,4 @@
+const fs = require('fs');
 const multer = require('multer');
 const os = require('os');
 const path = require('path');
@@ -22,28 +23,37 @@ if (isCloudinaryConfigured()) {
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dest = process.env.VERCEL ? os.tmpdir() : path.join(__dirname, '..', 'uploads');
+    if (!fs.existsSync(dest)) {
+      fs.mkdirSync(dest, { recursive: true });
+    }
     cb(null, dest);
   },
   filename: (req, file, cb) => {
     const unique = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
-    cb(null, `${unique}${path.extname(file.originalname)}`);
+    cb(null, `${unique}${path.extname(file.originalname).toLowerCase()}`);
   },
 });
 
 const fileFilter = (req, file, cb) => {
-  const allowed = /jpeg|jpg|png|webp|gif/;
+  const allowed = /jpeg|jpg|png|webp/;
   const ext = allowed.test(path.extname(file.originalname).toLowerCase());
   const mime = allowed.test(file.mimetype);
   if (ext && mime) return cb(null, true);
-  cb(new Error('Only image files (jpeg, jpg, png, webp, gif) are allowed'));
+  cb(new Error('Only image files (JPG, JPEG, PNG, WEBP) are allowed'));
 };
 
 const upload = multer({ storage, fileFilter, limits: { fileSize: 5 * 1024 * 1024 } });
 
-const uploadImage = async (filePath) => {
+const uploadImage = async (filePath, mimeType = 'image/png') => {
   if (isCloudinaryConfigured()) {
     const result = await cloudinary.uploader.upload(filePath, { folder: 'chilli-express' });
+    fs.unlink(filePath, () => {});
     return result.secure_url;
+  }
+  if (process.env.VERCEL) {
+    const buffer = fs.readFileSync(filePath);
+    fs.unlink(filePath, () => {});
+    return `data:${mimeType};base64,${buffer.toString('base64')}`;
   }
   return `/uploads/${path.basename(filePath)}`;
 };

@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const restaurantSettingsSchema = new mongoose.Schema(
   {
     restaurantName: { type: String, default: 'Chilli Express' },
+    managerName: { type: String, default: 'Anish Kumar' },
     tagline: { type: String, default: 'Fire-Kissed Flavors, Crafted With Passion' },
     contactPhone: { type: String, default: '9128666600' },
     contactEmail: { type: String, default: 'chilliexpress.patna@gmail.com' },
@@ -24,6 +25,7 @@ const restaurantSettingsSchema = new mongoose.Schema(
     advanceBookingCharge: { type: Number, default: 0 },
     gstPercent: { type: Number, default: 0 },
     deliveryCharge: { type: Number, default: 40 },
+    freeDeliveryThreshold: { type: Number, default: 1000 },
     maxDeliveryKm: { type: Number, default: 8 },
     bulkDiscountThreshold: { type: Number, default: 1500 },
     bulkDiscountPercent: { type: Number, default: 10 },
@@ -54,6 +56,20 @@ const restaurantSettingsSchema = new mongoose.Schema(
       instagram: { type: String, default: 'https://instagram.com' },
       facebook: { type: String, default: 'https://facebook.com' },
       twitter: { type: String, default: 'https://x.com' },
+    },
+    upiPayment: {
+      qrCodeUrl: { type: String, default: '' },
+      upiId: { type: String, default: '' },
+      merchantName: { type: String, default: 'Chilli Express' },
+      instructions: {
+        type: String,
+        default:
+          'Scan the UPI QR code using PhonePe, Google Pay, Paytm, or BHIM, complete the payment, and upload your payment screenshot below.',
+      },
+      isEnabled: { type: Boolean, default: true },
+      updatedAt: { type: Date },
+      updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+      updatedByName: { type: String, default: '' },
     },
   },
   { timestamps: true }

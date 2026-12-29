@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -12,7 +12,6 @@ import {
   Armchair,
   Trees,
   Lock,
-  Users,
   ShoppingBag,
   CreditCard,
   Tag,
@@ -29,18 +28,32 @@ import {
   Pencil,
   BellRing,
   Headphones,
+  QrCode,
+  ShieldCheck,
+  Menu,
+  X,
+  Volume2,
+  VolumeX,
+  CheckCheck,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import api from '../api/axios';
 import DailyMenuManager from '../components/DailyMenuManager';
 import AdminOnlineOrders from '../components/AdminOnlineOrders';
+import AdminPaymentSettings from '../components/AdminPaymentSettings';
+import AdminQrVerification from '../components/AdminQrVerification';
+import AdminRevenueAnalytics from '../components/AdminRevenueAnalytics';
+import AdminSalesReport from '../components/AdminSalesReport';
 import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 
 const SIDEBAR_ITEMS = [
   { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
+  { id: 'revenue-analytics', label: 'Revenue Analytics', icon: BarChart3 },
   { id: 'online-orders', label: 'Online Orders', icon: BellRing },
+  { id: 'qr-verification', label: 'QR Payment Verification', icon: ShieldCheck },
+  { id: 'payment-settings', label: 'Payment Settings', icon: QrCode },
   { id: 'foods', label: 'Manage Food', icon: Utensils },
   { id: 'add-food', label: 'Add New Food', icon: PlusCircle },
   { id: 'categories', label: 'Food Categories', icon: FolderKanban },
@@ -51,7 +64,6 @@ const SIDEBAR_ITEMS = [
   { id: 'indoor-tables', label: 'Indoor Tables', icon: Armchair },
   { id: 'outdoor-tables', label: 'Outdoor Tables', icon: Trees },
   { id: 'private-cabins', label: 'Private Cabins', icon: Lock },
-  { id: 'customers', label: 'Customer Management', icon: Users },
   { id: 'orders', label: 'All Orders (Quick)', icon: ShoppingBag },
   { id: 'payments', label: 'Payment Management', icon: CreditCard },
   { id: 'support-tickets', label: 'Support Tickets', icon: Headphones },
@@ -69,9 +81,15 @@ export default function AdminDashboard() {
 
   const [tab, setTab] = useState('overview');
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [soundBlocked, setSoundBlocked] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifPerm, setNotifPerm] = useState(() => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'));
   const [newOrderIds, setNewOrderIds] = useState(new Set());
+  const seenOrderIdsRef = useRef(new Set());
+  const initialLoadDoneRef = useRef(false);
   const [supportTickets, setSupportTickets] = useState([]);
 
   const [analytics, setAnalytics] = useState(null);
@@ -82,7 +100,6 @@ export default function AdminDashboard() {
   const [tables, setTables] = useState([]);
   const [payments, setPayments] = useState([]);
   const [coupons, setCoupons] = useState([]);
-  const [customers, setCustomers] = useState([]);
   const [staff, setStaff] = useState([]);
   const [reviews, setReviews] = useState([]);
   const [settings, setSettings] = useState({});
@@ -94,7 +111,7 @@ export default function AdminDashboard() {
   const [newStaff, setNewStaff] = useState({ name: '', email: '', phone: '', department: 'Service', role: 'staff' });
 
   const loadAll = async () => {
-    const [an, fd, cat, ord, resv, tbl, pay, cpn, cust, stf, rev, setg, ntf, sup] = await Promise.all([
+    const [an, fd, cat, ord, resv, tbl, pay, cpn, stf, rev, setg, ntf, sup] = await Promise.all([
       api.get('/admin/analytics'),
       api.get('/foods'),
       api.get('/foods/categories'),
@@ -103,7 +120,6 @@ export default function AdminDashboard() {
       api.get('/reservations/tables'),
       api.get('/admin/payments'),
       api.get('/coupons'),
-      api.get('/admin/customers'),
       api.get('/admin/staff'),
       api.get('/reviews'),
       api.get('/admin/settings'),
@@ -114,11 +130,14 @@ export default function AdminDashboard() {
     setFoods(fd.data);
     setCategories(cat.data);
     setOrders(ord.data);
+    if (!initialLoadDoneRef.current) {
+      ord.data.forEach((o) => seenOrderIdsRef.current.add(o._id));
+      initialLoadDoneRef.current = true;
+    }
     setReservations(resv.data);
     setTables(tbl.data);
     setPayments(pay.data);
     setCoupons(cpn.data);
-    setCustomers(cust.data);
     setStaff(stf.data);
     setReviews(rev.data);
     setSettings(setg.data);
@@ -126,16 +145,20 @@ export default function AdminDashboard() {
     setSupportTickets(sup.data);
   };
 
-  useEffect(() => {
-    loadAll();
-  }, []);
-
-  const playOrderChime = () => {
+  const playOrderChime = async () => {
     if (!soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return;
       const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      if (ctx.state === 'suspended') {
+        setSoundBlocked(true);
+        return;
+      }
+      setSoundBlocked(false);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -148,17 +171,77 @@ export default function AdminDashboard() {
       osc.start();
       osc.stop(ctx.currentTime + 0.45);
     } catch {
-      // ignore autoplay restriction
+      setSoundBlocked(true);
+    }
+  };
+
+  const unlockAudio = async () => {
+    setSoundBlocked(false);
+    await playOrderChime();
+  };
+
+  const requestBrowserNotifPermission = async () => {
+    if (typeof Notification === 'undefined') return;
+    const perm = await Notification.requestPermission();
+    setNotifPerm(perm);
+  };
+
+  const handleIncomingNewOrder = (order) => {
+    if (!order?._id) return;
+    if (seenOrderIdsRef.current.has(order._id)) return;
+    seenOrderIdsRef.current.add(order._id);
+
+    setOrders((prev) => [order, ...prev.filter((o) => o._id !== order._id)]);
+    setNewOrderIds((prev) => new Set(prev).add(order._id));
+    playOrderChime();
+    addToast(
+      `New Order: ${order.orderNumber}`,
+      `${order.customerName} • ₹${order.totalAmount} (${order.orderType} • ${order.paymentMethod})`,
+      'success'
+    );
+    api.get('/admin/notifications').then(({ data }) => setNotifications(data)).catch(() => {});
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(`Chilli Express: ${order.orderNumber}`, {
+          body: `${order.customerName} placed a ₹${order.totalAmount} ${order.orderType} order.`,
+        });
+      } catch {
+        // ignore
+      }
     }
   };
 
   useEffect(() => {
+    loadAll();
+    // Reliable polling fallback every 30s for serverless deployments without persistent WebSockets
+    const poll = setInterval(async () => {
+      try {
+        const [{ data: latestOrders }, { data: latestAn }, { data: latestNotifs }] = await Promise.all([
+          api.get('/orders'),
+          api.get('/admin/analytics'),
+          api.get('/admin/notifications'),
+        ]);
+        if (initialLoadDoneRef.current && Array.isArray(latestOrders)) {
+          latestOrders.forEach((o) => {
+            if (!seenOrderIdsRef.current.has(o._id)) {
+              handleIncomingNewOrder(o);
+            }
+          });
+        }
+        setOrders(latestOrders);
+        setAnalytics(latestAn);
+        setNotifications(latestNotifs);
+      } catch {
+        // ignore transient poll error
+      }
+    }, 30000);
+    return () => clearInterval(poll);
+  }, []);
+
+  useEffect(() => {
     if (!socket) return;
     const onNewOrder = (order) => {
-      setOrders((prev) => [order, ...prev.filter((o) => o._id !== order._id)]);
-      setNewOrderIds((prev) => new Set(prev).add(order._id));
-      playOrderChime();
-      addToast('New Online Order!', `${order.orderNumber} • ₹${order.totalAmount} (${order.paymentMethod})`, 'success');
+      handleIncomingNewOrder(order);
     };
     const onOrderUpdated = (updated) => {
       setOrders((prev) => prev.map((o) => (o._id === updated._id ? updated : o)));
@@ -167,17 +250,28 @@ export default function AdminDashboard() {
       setSupportTickets((prev) => [ticket, ...prev]);
       addToast('New Support Ticket', `${ticket.customerName} (${ticket.issueCategory})`, 'info');
     };
+    const onPaymentNew = (order) => {
+      if (order?._id && !seenOrderIdsRef.current.has(order._id)) {
+        handleIncomingNewOrder(order);
+      } else if (order?._id) {
+        addToast('Payment Proof Uploaded', `${order.orderNumber} • ₹${order.totalAmount} (Pending Verification)`, 'info');
+        api.get('/admin/notifications').then(({ data }) => setNotifications(data)).catch(() => {});
+      }
+    };
     socket.on('order:new', onNewOrder);
     socket.on('order:updated', onOrderUpdated);
     socket.on('support:new', onSupportNew);
+    socket.on('payment:new', onPaymentNew);
     return () => {
       socket.off('order:new', onNewOrder);
       socket.off('order:updated', onOrderUpdated);
       socket.off('support:new', onSupportNew);
+      socket.off('payment:new', onPaymentNew);
     };
   }, [socket, soundEnabled]);
 
   const handleNavClick = (id) => {
+    setMobileMenuOpen(false);
     if (id === 'add-food') {
       navigate('/admin/add-food');
       return;
@@ -274,13 +368,36 @@ export default function AdminDashboard() {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#FFF7ED] dark:bg-zinc-950">
-      {/* Collapsible Sidebar */}
-      <aside className={`${collapsed ? 'w-20' : 'w-64'} shrink-0 bg-zinc-950 text-zinc-300 border-r border-zinc-800 flex flex-col transition-all duration-300`}>
-        <div className="p-4 flex items-center justify-between border-b border-zinc-800">
+    <div className="min-h-screen flex bg-[#FFF7ED] dark:bg-[#1A110E]">
+      {/* Mobile Drawer Backdrop */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 md:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+      )}
+
+      {/* Collapsible & Mobile-Responsive Sidebar */}
+      <aside
+        className={`fixed inset-y-0 left-0 z-50 md:static ${
+          mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
+        } ${
+          collapsed ? 'w-20' : 'w-72'
+        } shrink-0 bg-[#2D1B14] text-amber-50/90 border-r border-[#4B3025] flex flex-col transition-all duration-300`}
+      >
+        <div className="p-4 flex items-center justify-between border-b border-[#4B3025]">
           {!collapsed && <Logo light />}
-          <button onClick={() => setCollapsed(!collapsed)} className="p-2 rounded-xl hover:bg-zinc-900 text-zinc-400">
+          <button
+            onClick={() => setCollapsed(!collapsed)}
+            className="hidden md:inline-flex p-2 rounded-xl hover:bg-[#3E261C] text-amber-200"
+          >
             {collapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+          </button>
+          <button
+            onClick={() => setMobileMenuOpen(false)}
+            className="md:hidden p-2 rounded-xl hover:bg-[#3E261C] text-amber-200"
+          >
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -292,14 +409,14 @@ export default function AdminDashboard() {
                 key={item.id}
                 onClick={() => handleNavClick(item.id)}
                 title={item.label}
-                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-bold transition-colors ${
-                  tab === item.id ? 'bg-[#B91C1C] text-white' : 'text-zinc-400 hover:bg-zinc-900 hover:text-white'
+                className={`w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl text-sm font-bold transition-colors ${
+                  tab === item.id ? 'bg-[#B91C1C] text-white shadow' : 'text-amber-100/80 hover:bg-[#3E261C] hover:text-white'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
+                <Icon className="w-5 h-5 shrink-0" />
                 {!collapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
                 {item.id === 'online-orders' && newOrderIds.size > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-[10px] font-extrabold">
+                  <span className="px-2 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-xs font-extrabold">
                     {newOrderIds.size}
                   </span>
                 )}
@@ -325,23 +442,116 @@ export default function AdminDashboard() {
       {/* Main Panel */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Navigation Bar */}
-        <header className="h-16 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 px-6 flex items-center justify-between gap-4">
-          <div className="relative max-w-md w-full">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3" />
-            <input
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search dishes, orders, customers..."
-              className="w-full pl-10 pr-4 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs outline-none"
-            />
+        <header className="h-20 bg-white dark:bg-[#231510] border-b border-[#EAD8C8] dark:border-zinc-800 px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-1 max-w-md">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="md:hidden p-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700"
+              aria-label="Open Admin Menu"
+            >
+              <Menu className="w-5 h-5 text-[#B91C1C]" />
+            </button>
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3.5" />
+              <input
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search dishes, orders..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 text-sm outline-none border border-[#EAD8C8] dark:border-zinc-700"
+              />
+            </div>
           </div>
-          <div className="flex items-center gap-4">
-            <div className="relative p-2 rounded-xl bg-zinc-100 dark:bg-zinc-800">
-              <Bell className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
-              {notifications.length > 0 && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center">
-                  {notifications.length}
-                </span>
+          <div className="flex items-center gap-2.5 sm:gap-3">
+            {soundBlocked && (
+              <button
+                type="button"
+                onClick={unlockAudio}
+                className="px-3 py-1.5 rounded-xl bg-[#FACC15] text-[#2D1B14] text-xs font-extrabold animate-pulse"
+              >
+                Enable Sound
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSoundEnabled(!soundEnabled)}
+              className="p-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700"
+              title={soundEnabled ? 'Order Sound On (Click to mute)' : 'Order Sound Muted (Click to enable)'}
+            >
+              {soundEnabled ? <Volume2 className="w-4 h-4 text-emerald-600" /> : <VolumeX className="w-4 h-4 text-zinc-400" />}
+            </button>
+            {notifPerm === 'default' && (
+              <button
+                type="button"
+                onClick={requestBrowserNotifPermission}
+                className="hidden sm:inline-flex px-2.5 py-1.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 text-[11px] font-bold hover:border-red-600"
+              >
+                Enable Alerts
+              </button>
+            )}
+
+            {/* Notification Bell + Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen(!notifOpen)}
+                className="relative p-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 hover:border-red-600"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4 text-[#2D1B14] dark:text-zinc-200" />
+                {notifications.filter((n) => !n.isRead).length > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold flex items-center justify-center">
+                    {notifications.filter((n) => !n.isRead).length}
+                  </span>
+                )}
+              </button>
+
+              {notifOpen && (
+                <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-white dark:bg-[#231510] border-2 border-[#EAD8C8] dark:border-zinc-700 shadow-2xl z-50 overflow-hidden">
+                  <div className="px-4 py-3 bg-[#2D1B14] text-white flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wider">
+                      Notifications ({notifications.filter((n) => !n.isRead).length} Unread)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.patch('/admin/notifications/read-all');
+                        setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                      }}
+                      className="text-[11px] font-bold text-[#FACC15] hover:underline inline-flex items-center gap-1"
+                    >
+                      <CheckCheck className="w-3.5 h-3.5" /> Mark All Read
+                    </button>
+                  </div>
+                  <div className="max-h-80 overflow-y-auto divide-y divide-[#F0E2D6] dark:divide-zinc-800">
+                    {notifications.length === 0 ? (
+                      <p className="p-6 text-center text-xs text-zinc-500">No notifications yet.</p>
+                    ) : (
+                      notifications.map((n) => (
+                        <div
+                          key={n._id}
+                          onClick={async () => {
+                            if (!n.isRead) {
+                              api.patch(`/admin/notifications/${n._id}/read`).catch(() => {});
+                              setNotifications((prev) => prev.map((x) => (x._id === n._id ? { ...x, isRead: true } : x)));
+                            }
+                            setTab('online-orders');
+                            setNotifOpen(false);
+                          }}
+                          className={`p-3.5 cursor-pointer hover:bg-[#FFF8F0] dark:hover:bg-zinc-900 transition-colors ${
+                            !n.isRead ? 'bg-amber-50/70 dark:bg-amber-950/20' : ''
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-extrabold text-[#2D1B14] dark:text-white">{n.title}</p>
+                            {!n.isRead && <span className="w-2 h-2 rounded-full bg-red-600 shrink-0 mt-1" />}
+                          </div>
+                          <p className="text-xs text-[#6B4F43] dark:text-zinc-300 mt-0.5">{n.message}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               )}
             </div>
             <div className="text-right">
@@ -366,19 +576,22 @@ export default function AdminDashboard() {
         <main className="p-6 space-y-6 flex-1 overflow-y-auto">
           {tab === 'overview' && analytics && (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
                 {[
-                  { label: 'Total Revenue', val: `₹${analytics.totalRevenue}` },
-                  { label: 'Total Orders', val: analytics.totalOrders },
-                  { label: 'Total Customers', val: analytics.totalCustomers },
-                  { label: 'Total Food Items', val: analytics.totalFoodItems ?? foods.length },
-                  { label: 'Reservations', val: analytics.totalReservations },
-                  { label: 'Pending Orders', val: analytics.pendingOrders },
-                  { label: 'Completed Orders', val: analytics.completedOrders },
+                  { label: 'Total Orders', val: analytics.totalOrders, cls: 'text-[#B91C1C]' },
+                  { label: "Today's Orders", val: analytics.todayOrders ?? 0, cls: 'text-amber-600' },
+                  { label: 'Pending Orders', val: analytics.pendingOrders ?? 0, cls: 'text-orange-600' },
+                  { label: 'Confirmed Orders', val: analytics.confirmedOrders ?? 0, cls: 'text-blue-600' },
+                  { label: 'Preparing Orders', val: analytics.preparingOrders ?? 0, cls: 'text-purple-600' },
+                  { label: 'Delivered Orders', val: analytics.deliveredOrders ?? analytics.completedOrders ?? 0, cls: 'text-emerald-600' },
+                  { label: 'Cancelled Orders', val: analytics.cancelledOrders ?? 0, cls: 'text-zinc-500' },
+                  { label: 'Total Collected Revenue', val: `₹${Number(analytics.totalRevenue || 0).toLocaleString('en-IN')}`, cls: 'text-[#B91C1C]' },
+                  { label: 'Pending QR Payments', val: analytics.pendingQrPayments ?? 0, cls: 'text-amber-600' },
+                  { label: 'Verified QR Payments', val: analytics.verifiedQrPayments ?? 0, cls: 'text-emerald-600' },
                 ].map((k) => (
-                  <div key={k.label} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 shadow-xs">
-                    <p className="text-[11px] text-zinc-500 font-bold">{k.label}</p>
-                    <p className="text-xl font-extrabold text-[#B91C1C] mt-1">{k.val}</p>
+                  <div key={k.label} className="p-5 sm:p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 shadow-sm hover:border-[#FACC15] transition-all">
+                    <p className="text-sm text-[#6B4F43] dark:text-zinc-400 font-bold">{k.label}</p>
+                    <p className={`text-2xl sm:text-3xl font-extrabold mt-2 ${k.cls}`}>{k.val}</p>
                   </div>
                 ))}
               </div>
@@ -400,6 +613,8 @@ export default function AdminDashboard() {
             </>
           )}
 
+          {tab === 'revenue-analytics' && <AdminRevenueAnalytics />}
+
           {tab === 'online-orders' && (
             <AdminOnlineOrders
               orders={orders}
@@ -410,6 +625,10 @@ export default function AdminDashboard() {
               onReload={loadAll}
             />
           )}
+
+          {tab === 'qr-verification' && <AdminQrVerification onReloadParent={loadAll} />}
+
+          {tab === 'payment-settings' && <AdminPaymentSettings settings={settings} onSaved={loadAll} />}
 
           {tab === 'support-tickets' && (
             <div className="space-y-4">
@@ -561,17 +780,6 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {tab === 'customers' && (
-            <div className="space-y-3">
-              {customers.map((c) => (
-                <div key={c._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex justify-between items-center text-sm">
-                  <div><p className="font-bold">{c.name}</p><p className="text-xs text-zinc-500">{c.email} • {c.phone}</p></div>
-                  <span className="px-3 py-1 rounded-full bg-amber-500/10 text-amber-600 text-xs font-bold">{c.membershipTier} ({c.loyaltyPoints} pts)</span>
-                </div>
-              ))}
-            </div>
-          )}
-
           {tab === 'reviews' && (
             <div className="space-y-3">
               {reviews.map((r) => (
@@ -583,20 +791,7 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {tab === 'reports' && analytics && (
-            <div className="p-6 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-4">
-              <h3 className="font-extrabold text-lg">Sales & Popularity Report</h3>
-              <p className="text-sm">Today's Sales: <b>₹{analytics.todaySales}</b> | Monthly Revenue: <b>₹{analytics.monthlyRevenue}</b></p>
-              <div className="space-y-2">
-                {analytics.popularFoods.map((f) => (
-                  <div key={f._id} className="flex justify-between text-xs py-2 border-b border-zinc-100 dark:border-zinc-800">
-                    <span className="font-bold">{f.name} ({f.dietaryType})</span>
-                    <span className="text-red-600 font-bold">{f.orderCount} orders</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {tab === 'reports' && <AdminSalesReport />}
 
           {tab === 'staff' && (
             <div className="space-y-6">

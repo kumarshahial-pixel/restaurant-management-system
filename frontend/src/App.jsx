@@ -72,7 +72,7 @@ export default function App() {
       <AuthProvider>
         <CartProvider>
           <SocketProvider>
-            <div className="min-h-screen flex flex-col bg-[#FFF7ED] dark:bg-zinc-950 text-[#18181B] dark:text-zinc-100">
+            <div className="min-h-screen flex flex-col bg-[#FFF8F0] dark:bg-[#1A110E] text-[#2D1B14] dark:text-[#FFF8F0] transition-colors duration-200">
               <Navbar />
               <main className="flex-1">
                 <Routes>

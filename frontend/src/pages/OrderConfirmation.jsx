@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { CheckCircle2, FileDown, ShoppingBag, CreditCard, MapPin, Clock } from 'lucide-react';
+import { CheckCircle2, FileDown, ShoppingBag, CreditCard, MapPin, Clock, Phone, MessageCircle } from 'lucide-react';
 import api from '../api/axios';
+import { formatISTDateTime } from '../utils/dateTime';
 
 export default function OrderConfirmation() {
   const { id } = useParams();
@@ -58,8 +59,16 @@ export default function OrderConfirmation() {
             Thank You, {order.customerName}!
           </h1>
           <p className="text-sm text-[#6B4F43] dark:text-zinc-300">
-            Your Chilli Express order <strong>{order.orderNumber}</strong> has been confirmed.
+            Your Chilli Express order <strong>{order.orderNumber}</strong> has been placed on{' '}
+            <strong>{formatISTDateTime(order.createdAt)} IST</strong>.
           </p>
+          {['QR', 'UPI'].includes(order.paymentMethod) && order.paymentStatus === 'Pending Verification' && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-amber-900 dark:text-amber-200 text-xs font-bold">
+              Your {order.paymentMethod} payment (Amount: <strong>₹{order.totalAmount}</strong>
+              {order.upiPaymentRef ? ` • Ref: ${order.upiPaymentRef}` : ''}) is currently{' '}
+              <strong>Pending Verification</strong>. Payment confirmation will appear once our Admin verifies the actual transaction.
+            </div>
+          )}
         </div>
 
         <div className="grid sm:grid-cols-2 gap-4 p-5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 text-sm">
@@ -139,6 +148,23 @@ export default function OrderConfirmation() {
           >
             <FileDown className="w-4 h-4" /> Download Invoice
           </button>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 text-xs text-center space-y-1.5">
+          <p className="font-bold text-[#2D1B14] dark:text-white">
+            Manager: Anish Kumar &bull; New Bypass Road, NH-30A, Daniyawan (Patna)
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <a href="tel:+919128666600" className="text-red-600 font-extrabold inline-flex items-center gap-1 hover:underline">
+              <Phone className="w-3.5 h-3.5" /> +91 91286 66600
+            </a>
+            <a href="https://wa.me/919128666600" target="_blank" rel="noreferrer" className="text-emerald-600 font-extrabold inline-flex items-center gap-1 hover:underline">
+              <MessageCircle className="w-3.5 h-3.5" /> WhatsApp Support
+            </a>
+            <a href="mailto:chilliexpress.patna@gmail.com" className="text-[#6B4F43] dark:text-zinc-300 font-bold hover:underline">
+              chilliexpress.patna@gmail.com
+            </a>
+          </div>
         </div>
       </div>
     </div>

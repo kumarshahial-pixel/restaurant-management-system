@@ -11,6 +11,8 @@ const Membership = require('../models/Membership');
 const LoyaltyPoints = require('../models/LoyaltyPoints');
 const RestaurantSettings = require('../models/RestaurantSettings');
 const { protect, authorize } = require('../middleware/authMiddleware');
+const { upload, uploadImage } = require('../utils/upload');
+const { sendPaymentStatusEmail } = require('../utils/emailService');
 
 const router = express.Router();
 
@@ -72,6 +74,21 @@ router.get('/notifications', protect, async (req, res, next) => {
   }
 });
 
+router.patch('/notifications/read-all', protect, async (req, res, next) => {
+  try {
+    await Notification.updateMany(
+      {
+        $or: [{ user: req.user._id }, { targetRole: 'all' }, { targetRole: req.user.role }],
+        isRead: false,
+      },
+      { isRead: true }
+    );
+    res.json({ message: 'All notifications marked as read' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.patch('/notifications/:id/read', protect, async (req, res, next) => {
   try {
     const notif = await Notification.findByIdAndUpdate(req.params.id, { isRead: true }, { new: true });
@@ -94,22 +111,33 @@ router.get('/qr-menu', async (req, res, next) => {
   }
 });
 
-// ADMIN: Dashboard Analytics
+// Helper: Get current IST date parts & UTC Date boundaries for IST
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const toIST = (d = new Date()) => new Date(d.getTime() + IST_OFFSET_MS);
+const fromIST = (istDate) => new Date(istDate.getTime() - IST_OFFSET_MS);
+
+const getISTDayStart = (d = new Date()) => {
+  const ist = toIST(d);
+  ist.setUTCHours(0, 0, 0, 0);
+  return fromIST(ist);
+};
+
+// ADMIN: Dashboard Analytics (Strictly collected revenue & 10 KPI cards)
 router.get('/analytics', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const monthStart = new Date(todayStart.getFullYear(), todayStart.getMonth(), 1);
+    const todayStart = getISTDayStart(new Date());
+    const istNow = toIST(new Date());
+    const monthStart = fromIST(new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), 1, 0, 0, 0, 0)));
 
     const [
-      orders,
+      allOrders,
       totalCustomers,
       totalFoodItems,
       totalReservations,
       popularFoods,
       recentBookings,
     ] = await Promise.all([
-      Order.find({ status: { $ne: 'Cancelled' } }),
+      Order.find(),
       User.countDocuments({ role: 'customer' }),
       Food.countDocuments(),
       Reservation.countDocuments(),
@@ -117,43 +145,618 @@ router.get('/analytics', protect, authorize('admin'), async (req, res, next) => 
       Reservation.find().populate('table').sort({ createdAt: -1 }).limit(6),
     ]);
 
-    const totalRevenue = orders.reduce((s, o) => s + o.totalAmount, 0);
-    const todaySales = orders
+    const paidOrders = allOrders.filter((o) => o.paymentStatus === 'Paid' && o.status !== 'Cancelled');
+    const totalRevenue = paidOrders.reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+    const todaySales = paidOrders
       .filter((o) => new Date(o.createdAt) >= todayStart)
-      .reduce((s, o) => s + o.totalAmount, 0);
-    const monthlyRevenue = orders
+      .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+    const todayOrders = allOrders.filter((o) => new Date(o.createdAt) >= todayStart).length;
+    const monthlyRevenue = paidOrders
       .filter((o) => new Date(o.createdAt) >= monthStart)
-      .reduce((s, o) => s + o.totalAmount, 0);
-    const pendingOrders = orders.filter((o) => ['Placed', 'Confirmed', 'Preparing', 'Ready'].includes(o.status)).length;
-    const completedOrders = orders.filter((o) => o.status === 'Completed').length;
+      .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
 
-    // Last 7 days revenue chart
+    const pendingOrders = allOrders.filter((o) =>
+      ['Order Placed', 'Pending', 'Placed'].includes(o.status)
+    ).length;
+    const confirmedOrders = allOrders.filter((o) => o.status === 'Confirmed').length;
+    const preparingOrders = allOrders.filter((o) =>
+      ['Preparing', 'Ready', 'Ready for Pickup', 'Out for Delivery'].includes(o.status)
+    ).length;
+    const deliveredOrders = allOrders.filter((o) => ['Completed', 'Delivered'].includes(o.status)).length;
+    const cancelledOrders = allOrders.filter((o) => o.status === 'Cancelled').length;
+    const pendingQrPayments = allOrders.filter(
+      (o) => ['QR', 'UPI'].includes(o.paymentMethod) && o.paymentStatus === 'Pending Verification'
+    ).length;
+    const verifiedQrPayments = allOrders.filter(
+      (o) => ['QR', 'UPI'].includes(o.paymentMethod) && o.paymentStatus === 'Paid'
+    ).length;
+
+    // Last 7 days collected revenue chart
     const revenueChart = [];
     for (let i = 6; i >= 0; i--) {
-      const d = new Date();
-      d.setDate(d.getDate() - i);
-      const dayStr = d.toISOString().split('T')[0];
-      const dayLabel = d.toLocaleDateString('en-IN', { weekday: 'short' });
-      const dayRev = orders
-        .filter((o) => new Date(o.createdAt).toISOString().split('T')[0] === dayStr)
-        .reduce((s, o) => s + o.totalAmount, 0);
-      const dayOrd = orders.filter((o) => new Date(o.createdAt).toISOString().split('T')[0] === dayStr).length;
+      const d = new Date(Date.now() - i * 86400000);
+      const dayKey = toIST(d).toISOString().split('T')[0];
+      const dayLabel = d.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short' });
+      const dayRev = paidOrders
+        .filter((o) => toIST(new Date(o.createdAt)).toISOString().split('T')[0] === dayKey)
+        .reduce((s, o) => s + Number(o.totalAmount || 0), 0);
+      const dayOrd = allOrders.filter(
+        (o) => toIST(new Date(o.createdAt)).toISOString().split('T')[0] === dayKey
+      ).length;
       revenueChart.push({ day: dayLabel, revenue: dayRev, orders: dayOrd });
     }
 
     res.json({
       totalRevenue,
-      totalOrders: orders.length,
+      totalOrders: allOrders.length,
+      todayOrders,
       totalCustomers,
       totalFoodItems,
       totalReservations,
       pendingOrders,
-      completedOrders,
+      confirmedOrders,
+      preparingOrders,
+      deliveredOrders,
+      completedOrders: deliveredOrders,
+      cancelledOrders,
+      pendingQrPayments,
+      verifiedQrPayments,
       todaySales,
       monthlyRevenue,
       popularFoods,
       recentBookings,
       revenueChart,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const aggregatePeriodStats = async (startDate, endDate) => {
+  const match = startDate && endDate ? { createdAt: { $gte: startDate, $lte: endDate } } : {};
+  const [summary] = await Order.aggregate([
+    { $match: match },
+    {
+      $group: {
+        _id: null,
+        totalOrders: { $sum: 1 },
+        paidOrders: {
+          $sum: {
+            $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0],
+          },
+        },
+        pendingPayments: {
+          $sum: {
+            $cond: [
+              {
+                $and: [
+                  { $ne: ['$status', 'Cancelled'] },
+                  {
+                    $or: [
+                      { $eq: ['$paymentStatus', 'Pending Verification'] },
+                      { $and: [{ $eq: ['$paymentMethod', 'COD'] }, { $eq: ['$paymentStatus', 'Pending'] }] },
+                    ],
+                  },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
+        },
+        cancelledOrders: {
+          $sum: {
+            $cond: [{ $eq: ['$status', 'Cancelled'] }, 1, 0],
+          },
+        },
+        netRevenue: {
+          $sum: {
+            $cond: [
+              { $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] },
+              '$totalAmount',
+              0,
+            ],
+          },
+        },
+        refundsTotal: {
+          $sum: {
+            $cond: [{ $eq: ['$paymentStatus', 'Refunded'] }, '$totalAmount', 0],
+          },
+        },
+        refundedOrders: {
+          $sum: {
+            $cond: [{ $eq: ['$paymentStatus', 'Refunded'] }, 1, 0],
+          },
+        },
+      },
+    },
+  ]);
+
+  const netRevenue = summary?.netRevenue || 0;
+  const refundsTotal = summary?.refundsTotal || 0;
+  return {
+    netRevenue,
+    refundsTotal,
+    grossRevenue: netRevenue + refundsTotal,
+    totalOrders: summary?.totalOrders || 0,
+    paidOrders: summary?.paidOrders || 0,
+    pendingPayments: summary?.pendingPayments || 0,
+    cancelledOrders: summary?.cancelledOrders || 0,
+    refundedOrders: summary?.refundedOrders || 0,
+  };
+};
+
+const calcGrowth = (curr, prev) => {
+  if (!prev) return curr > 0 ? 100 : 0;
+  return Number((((curr - prev) / prev) * 100).toFixed(1));
+};
+
+// ADMIN ONLY: Weekly, Monthly, Yearly & Custom Revenue Analytics (MongoDB Aggregation)
+router.get('/revenue-analytics', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const istNow = toIST(new Date());
+    const currentIstYear = istNow.getUTCFullYear();
+    const {
+      preset = 'this_week',
+      startDate,
+      endDate,
+      year = String(currentIstYear),
+      month = 'all',
+    } = req.query;
+
+    const selectedYear = Number(year) || currentIstYear;
+    const isAllMonths = month === 'all' || !month;
+    const selectedMonth = isAllMonths ? null : Math.min(12, Math.max(1, Number(month)));
+
+    // Selected Year & Month boundaries (IST)
+    const selYearStartIST = new Date(Date.UTC(selectedYear, 0, 1, 0, 0, 0, 0));
+    const selYearEndIST = new Date(Date.UTC(selectedYear, 11, 31, 23, 59, 59, 999));
+
+    const selPeriodStartIST = isAllMonths
+      ? selYearStartIST
+      : new Date(Date.UTC(selectedYear, selectedMonth - 1, 1, 0, 0, 0, 0));
+    const selPeriodEndIST = isAllMonths
+      ? selYearEndIST
+      : new Date(Date.UTC(selectedYear, selectedMonth, 0, 23, 59, 59, 999));
+
+    const prevPeriodStartIST = isAllMonths
+      ? new Date(Date.UTC(selectedYear - 1, 0, 1, 0, 0, 0, 0))
+      : new Date(Date.UTC(selectedYear, selectedMonth - 2, 1, 0, 0, 0, 0));
+    const prevPeriodEndIST = isAllMonths
+      ? new Date(Date.UTC(selectedYear - 1, 11, 31, 23, 59, 59, 999))
+      : new Date(Date.UTC(selectedYear, selectedMonth - 1, 0, 23, 59, 59, 999));
+
+    // Current Week (Monday to Sunday IST)
+    const dayOfWeek = istNow.getUTCDay(); // 0=Sun..6=Sat
+    const diffToMon = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+    const thisWeekStartIST = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), istNow.getUTCDate() - diffToMon, 0, 0, 0, 0));
+    const thisWeekEndIST = new Date(Date.UTC(thisWeekStartIST.getUTCFullYear(), thisWeekStartIST.getUTCMonth(), thisWeekStartIST.getUTCDate() + 6, 23, 59, 59, 999));
+    const prevWeekStartIST = new Date(thisWeekStartIST.getTime() - 7 * 86400000);
+    const prevWeekEndIST = new Date(thisWeekEndIST.getTime() - 7 * 86400000);
+
+    // Current Month
+    const thisMonthStartIST = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), 1, 0, 0, 0, 0));
+    const thisMonthEndIST = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() + 1, 0, 23, 59, 59, 999));
+    const prevMonthStartIST = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth() - 1, 1, 0, 0, 0, 0));
+    const prevMonthEndIST = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), 0, 23, 59, 59, 999));
+
+    // Current Year
+    const thisYearStartIST = new Date(Date.UTC(istNow.getUTCFullYear(), 0, 1, 0, 0, 0, 0));
+    const thisYearEndIST = new Date(Date.UTC(istNow.getUTCFullYear(), 11, 31, 23, 59, 59, 999));
+    const prevYearStartIST = new Date(Date.UTC(istNow.getUTCFullYear() - 1, 0, 1, 0, 0, 0, 0));
+    const prevYearEndIST = new Date(Date.UTC(istNow.getUTCFullYear() - 1, 11, 31, 23, 59, 59, 999));
+
+    // Determine Filtered Range
+    let filterStart = fromIST(thisWeekStartIST);
+    let filterEnd = fromIST(thisWeekEndIST);
+    if (preset === 'last_week') {
+      filterStart = fromIST(prevWeekStartIST);
+      filterEnd = fromIST(prevWeekEndIST);
+    } else if (preset === 'this_month') {
+      filterStart = fromIST(thisMonthStartIST);
+      filterEnd = fromIST(thisMonthEndIST);
+    } else if (preset === 'last_month') {
+      filterStart = fromIST(prevMonthStartIST);
+      filterEnd = fromIST(prevMonthEndIST);
+    } else if (preset === 'this_year') {
+      filterStart = fromIST(thisYearStartIST);
+      filterEnd = fromIST(thisYearEndIST);
+    } else if (preset === 'last_year') {
+      filterStart = fromIST(prevYearStartIST);
+      filterEnd = fromIST(prevYearEndIST);
+    } else if (preset === 'custom' && startDate && endDate) {
+      const s = new Date(`${startDate}T00:00:00+05:30`);
+      const e = new Date(`${endDate}T23:59:59.999+05:30`);
+      if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
+        filterStart = s;
+        filterEnd = e;
+      }
+    }
+
+    const [
+      currWeekStats,
+      prevWeekStats,
+      currMonthStats,
+      prevMonthStats,
+      currYearStats,
+      prevYearStats,
+      filteredStats,
+      weekDailyAgg,
+      monthDailyAgg,
+      yearMonthlyAgg,
+      filteredDailyAgg,
+      paymentMethodAgg,
+      allTimeStats,
+      selectedPeriodStats,
+      prevSelectedPeriodStats,
+      selectedYearMonthlyAgg,
+      distinctYearsAgg,
+    ] = await Promise.all([
+      aggregatePeriodStats(fromIST(thisWeekStartIST), fromIST(thisWeekEndIST)),
+      aggregatePeriodStats(fromIST(prevWeekStartIST), fromIST(prevWeekEndIST)),
+      aggregatePeriodStats(fromIST(thisMonthStartIST), fromIST(thisMonthEndIST)),
+      aggregatePeriodStats(fromIST(prevMonthStartIST), fromIST(prevMonthEndIST)),
+      aggregatePeriodStats(fromIST(thisYearStartIST), fromIST(thisYearEndIST)),
+      aggregatePeriodStats(fromIST(prevYearStartIST), fromIST(prevYearEndIST)),
+      aggregatePeriodStats(filterStart, filterEnd),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: fromIST(thisWeekStartIST), $lte: fromIST(thisWeekEndIST) } } },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: fromIST(thisMonthStartIST), $lte: fromIST(thisMonthEndIST) } } },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: fromIST(thisYearStartIST), $lte: fromIST(thisYearEndIST) } } },
+        {
+          $group: {
+            _id: { $month: { date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: filterStart, $lte: filterEnd } } },
+        {
+          $group: {
+            _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Order.aggregate([
+        {
+          $match: {
+            createdAt: { $gte: filterStart, $lte: filterEnd },
+            paymentStatus: 'Paid',
+            status: { $ne: 'Cancelled' },
+          },
+        },
+        {
+          $group: {
+            _id: '$paymentMethod',
+            revenue: { $sum: '$totalAmount' },
+            count: { $sum: 1 },
+          },
+        },
+      ]),
+      aggregatePeriodStats(null, null),
+      aggregatePeriodStats(fromIST(selPeriodStartIST), fromIST(selPeriodEndIST)),
+      aggregatePeriodStats(fromIST(prevPeriodStartIST), fromIST(prevPeriodEndIST)),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: fromIST(selYearStartIST), $lte: fromIST(selYearEndIST) } } },
+        {
+          $group: {
+            _id: { $month: { date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $group: { _id: { $year: { date: '$createdAt', timezone: 'Asia/Kolkata' } } } },
+      ]),
+    ]);
+
+    const WEEK_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const weekMap = new Map(weekDailyAgg.map((d) => [d._id, d]));
+    const weeklySeries = WEEK_LABELS.map((label, idx) => {
+      const dayIst = new Date(thisWeekStartIST.getTime() + idx * 86400000);
+      const key = dayIst.toISOString().split('T')[0];
+      const rec = weekMap.get(key);
+      return { day: label, date: key, revenue: rec?.revenue || 0, orders: rec?.orders || 0, paidOrders: rec?.paidOrders || 0 };
+    });
+
+    const daysInMonth = thisMonthEndIST.getUTCDate();
+    const monthMap = new Map(monthDailyAgg.map((d) => [d._id, d]));
+    const monthlySeries = [];
+    for (let day = 1; day <= daysInMonth; day += 1) {
+      const dIst = new Date(Date.UTC(istNow.getUTCFullYear(), istNow.getUTCMonth(), day));
+      const key = dIst.toISOString().split('T')[0];
+      const rec = monthMap.get(key);
+      monthlySeries.push({
+        day: String(day).padStart(2, '0'),
+        date: key,
+        revenue: rec?.revenue || 0,
+        orders: rec?.orders || 0,
+        paidOrders: rec?.paidOrders || 0,
+      });
+    }
+
+    const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const yearMap = new Map(yearMonthlyAgg.map((m) => [m._id, m]));
+    const yearlySeries = MONTH_LABELS.map((label, idx) => {
+      const rec = yearMap.get(idx + 1);
+      return {
+        month: label,
+        revenue: rec?.revenue || 0,
+        orders: rec?.orders || 0,
+        paidOrders: rec?.paidOrders || 0,
+      };
+    });
+
+    const selYearMap = new Map(selectedYearMonthlyAgg.map((m) => [m._id, m]));
+    const selectedYearMonthlySeries = MONTH_LABELS.map((label, idx) => {
+      const rec = selYearMap.get(idx + 1);
+      return {
+        month: label,
+        revenue: rec?.revenue || 0,
+        orders: rec?.orders || 0,
+        paidOrders: rec?.paidOrders || 0,
+      };
+    });
+
+    const dbYears = distinctYearsAgg.map((y) => y._id).filter(Boolean);
+    const availableYears = Array.from(new Set([2024, 2025, 2026, 2027, ...dbYears])).sort((a, b) => b - a);
+
+    res.json({
+      availableYears,
+      allTime: allTimeStats,
+      selectedPeriod: {
+        year: selectedYear,
+        month: isAllMonths ? 'all' : selectedMonth,
+        label: isAllMonths ? `Full Year ${selectedYear}` : `${MONTH_LABELS[selectedMonth - 1]} ${selectedYear}`,
+        ...selectedPeriodStats,
+        previousRevenue: prevSelectedPeriodStats.netRevenue,
+        growthPercent: calcGrowth(selectedPeriodStats.netRevenue, prevSelectedPeriodStats.netRevenue),
+      },
+      selectedYearMonthlySeries,
+      weekly: {
+        ...currWeekStats,
+        previousRevenue: prevWeekStats.netRevenue,
+        growthPercent: calcGrowth(currWeekStats.netRevenue, prevWeekStats.netRevenue),
+        series: weeklySeries,
+      },
+      monthly: {
+        ...currMonthStats,
+        previousRevenue: prevMonthStats.netRevenue,
+        growthPercent: calcGrowth(currMonthStats.netRevenue, prevMonthStats.netRevenue),
+        series: monthlySeries,
+      },
+      yearly: {
+        ...currYearStats,
+        previousRevenue: prevYearStats.netRevenue,
+        growthPercent: calcGrowth(currYearStats.netRevenue, prevYearStats.netRevenue),
+        series: yearlySeries,
+      },
+      filtered: {
+        preset,
+        ...filteredStats,
+        dailySeries: filteredDailyAgg.map((d) => ({
+          date: d._id,
+          revenue: d.revenue,
+          orders: d.orders,
+          paidOrders: d.paidOrders,
+        })),
+        paymentMethodBreakdown: paymentMethodAgg.map((p) => ({
+          method: p._id,
+          revenue: p.revenue,
+          count: p.count,
+        })),
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: Monthly / Yearly / All-Time Sales & Popularity Report (MongoDB Aggregation)
+router.get('/sales-report', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const istNow = toIST(new Date());
+    const currentIstYear = istNow.getUTCFullYear();
+    const { year = String(currentIstYear), month = 'all' } = req.query;
+
+    const isAllTime = year === 'all';
+    const selectedYear = isAllTime ? currentIstYear : Number(year) || currentIstYear;
+    const isAllMonths = isAllTime || month === 'all' || !month;
+    const selectedMonth = isAllMonths ? null : Math.min(12, Math.max(1, Number(month)));
+
+    const MONTH_LABELS = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    let startUTC = null;
+    let endUTC = null;
+    let prevStartUTC = null;
+    let prevEndUTC = null;
+
+    if (!isAllTime) {
+      const startIST = isAllMonths
+        ? new Date(Date.UTC(selectedYear, 0, 1, 0, 0, 0, 0))
+        : new Date(Date.UTC(selectedYear, selectedMonth - 1, 1, 0, 0, 0, 0));
+      const endIST = isAllMonths
+        ? new Date(Date.UTC(selectedYear, 11, 31, 23, 59, 59, 999))
+        : new Date(Date.UTC(selectedYear, selectedMonth, 0, 23, 59, 59, 999));
+      startUTC = fromIST(startIST);
+      endUTC = fromIST(endIST);
+
+      const prevStartIST = isAllMonths
+        ? new Date(Date.UTC(selectedYear - 1, 0, 1, 0, 0, 0, 0))
+        : new Date(Date.UTC(selectedYear, selectedMonth - 2, 1, 0, 0, 0, 0));
+      const prevEndIST = isAllMonths
+        ? new Date(Date.UTC(selectedYear - 1, 11, 31, 23, 59, 59, 999))
+        : new Date(Date.UTC(selectedYear, selectedMonth - 1, 0, 23, 59, 59, 999));
+      prevStartUTC = fromIST(prevStartIST);
+      prevEndUTC = fromIST(prevEndIST);
+    }
+
+    const selYearStartUTC = fromIST(new Date(Date.UTC(selectedYear, 0, 1, 0, 0, 0, 0)));
+    const selYearEndUTC = fromIST(new Date(Date.UTC(selectedYear, 11, 31, 23, 59, 59, 999)));
+
+    const paidMatch = {
+      paymentStatus: 'Paid',
+      status: { $ne: 'Cancelled' },
+      ...(startUTC && endUTC ? { createdAt: { $gte: startUTC, $lte: endUTC } } : {}),
+    };
+
+    const [
+      periodStats,
+      prevStats,
+      topItemsAgg,
+      yearMonthlyAgg,
+      distinctYearsAgg,
+    ] = await Promise.all([
+      aggregatePeriodStats(startUTC, endUTC),
+      prevStartUTC && prevEndUTC ? aggregatePeriodStats(prevStartUTC, prevEndUTC) : Promise.resolve(null),
+      Order.aggregate([
+        { $match: paidMatch },
+        { $unwind: '$items' },
+        {
+          $group: {
+            _id: {
+              food: '$items.food',
+              name: '$items.name',
+            },
+            quantitySold: { $sum: '$items.quantity' },
+            orderIds: { $addToSet: '$_id' },
+            revenue: { $sum: { $multiply: ['$items.price', '$items.quantity'] } },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            foodId: '$_id.food',
+            name: '$_id.name',
+            quantitySold: 1,
+            orderCount: { $size: '$orderIds' },
+            revenue: 1,
+          },
+        },
+        { $sort: { quantitySold: -1, revenue: -1 } },
+        { $limit: 25 },
+      ]),
+      Order.aggregate([
+        { $match: { createdAt: { $gte: selYearStartUTC, $lte: selYearEndUTC } } },
+        {
+          $group: {
+            _id: { $month: { date: '$createdAt', timezone: 'Asia/Kolkata' } },
+            orders: { $sum: 1 },
+            paidOrders: {
+              $sum: { $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, 1, 0] },
+            },
+            sales: {
+              $sum: {
+                $cond: [{ $and: [{ $eq: ['$paymentStatus', 'Paid'] }, { $ne: ['$status', 'Cancelled'] }] }, '$totalAmount', 0],
+              },
+            },
+          },
+        },
+      ]),
+      Order.aggregate([
+        { $group: { _id: { $year: { date: '$createdAt', timezone: 'Asia/Kolkata' } } } },
+      ]),
+    ]);
+
+    const dbYears = distinctYearsAgg.map((y) => y._id).filter(Boolean);
+    const availableYears = Array.from(new Set([2024, 2025, 2026, 2027, ...dbYears])).sort((a, b) => b - a);
+
+    const monthMap = new Map(yearMonthlyAgg.map((m) => [m._id, m]));
+    const yearlyMonthlySeries = SHORT_MONTHS.map((label, idx) => {
+      const rec = monthMap.get(idx + 1);
+      return {
+        month: label,
+        sales: rec?.sales || 0,
+        orders: rec?.orders || 0,
+        paidOrders: rec?.paidOrders || 0,
+      };
+    });
+
+    const periodLabel = isAllTime
+      ? 'All-Time'
+      : isAllMonths
+      ? `Full Year ${selectedYear}`
+      : `${MONTH_LABELS[selectedMonth - 1]} ${selectedYear}`;
+
+    res.json({
+      availableYears,
+      year: isAllTime ? 'all' : selectedYear,
+      month: isAllMonths ? 'all' : selectedMonth,
+      periodLabel,
+      totalSales: periodStats.netRevenue,
+      grossSales: periodStats.grossRevenue,
+      refundsTotal: periodStats.refundsTotal,
+      totalOrders: periodStats.totalOrders,
+      paidOrders: periodStats.paidOrders,
+      pendingPayments: periodStats.pendingPayments,
+      cancelledOrders: periodStats.cancelledOrders,
+      previousPeriodSales: prevStats ? prevStats.netRevenue : null,
+      growthPercent: prevStats ? calcGrowth(periodStats.netRevenue, prevStats.netRevenue) : null,
+      topSellingItems: topItemsAgg,
+      yearlyMonthlySeries,
     });
   } catch (err) {
     next(err);
@@ -275,6 +878,244 @@ router.delete('/users/:id', protect, authorize('admin'), async (req, res, next) 
     }
     await User.findByIdAndDelete(req.params.id);
     res.json({ message: 'User deleted' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: Update UPI QR Payment Settings
+router.post('/payment-settings/qr', protect, authorize('admin'), upload.single('qrCode'), async (req, res, next) => {
+  try {
+    let settings = await RestaurantSettings.findOne();
+    if (!settings) settings = new RestaurantSettings();
+
+    const current = settings.upiPayment || {};
+    let qrCodeUrl = current.qrCodeUrl || '';
+
+    if (req.body.removeQr === 'true' || req.body.removeQr === true) {
+      qrCodeUrl = '';
+    }
+    if (req.file) {
+      qrCodeUrl = await uploadImage(req.file.path, req.file.mimetype);
+    }
+
+    settings.upiPayment = {
+      qrCodeUrl,
+      upiId: req.body.upiId !== undefined ? String(req.body.upiId).trim() : current.upiId || '',
+      merchantName: req.body.merchantName !== undefined ? String(req.body.merchantName).trim() : current.merchantName || 'Chilli Express',
+      instructions:
+        req.body.instructions !== undefined
+          ? String(req.body.instructions).trim()
+          : current.instructions || 'Scan the UPI QR code, complete payment, and upload your payment screenshot.',
+      isEnabled:
+        req.body.isEnabled !== undefined
+          ? req.body.isEnabled === 'true' || req.body.isEnabled === true
+          : current.isEnabled ?? true,
+      updatedAt: new Date(),
+      updatedBy: req.user._id,
+      updatedByName: req.user.name,
+    };
+
+    await settings.save();
+    res.json({ message: 'UPI QR Payment Settings updated successfully.', upiPayment: settings.upiPayment, settings });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: List all QR / UPI Payment submissions & dashboard stats
+router.get('/qr-payments', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const [orders, settings] = await Promise.all([
+      Order.find({ paymentMethod: { $in: ['QR', 'UPI'] } }).sort({ createdAt: -1 }),
+      RestaurantSettings.findOne(),
+    ]);
+
+    let pendingCount = 0;
+    let verifiedCount = 0;
+    let rejectedCount = 0;
+    let totalAmount = 0;
+    let verifiedAmount = 0;
+
+    orders.forEach((o) => {
+      totalAmount += Number(o.totalAmount || 0);
+      if (o.paymentStatus === 'Paid' || o.paymentVerification?.status === 'Verified') {
+        verifiedCount += 1;
+        verifiedAmount += Number(o.totalAmount || 0);
+      } else if (o.paymentStatus === 'Rejected' || o.paymentVerification?.status === 'Rejected') {
+        rejectedCount += 1;
+      } else {
+        pendingCount += 1;
+      }
+    });
+
+    res.json({
+      orders,
+      restaurantUpiId: settings?.upiPayment?.upiId || '',
+      stats: {
+        pendingCount,
+        verifiedCount,
+        rejectedCount,
+        totalAmount,
+        verifiedAmount,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: Verify a QR / UPI payment after confirming actual bank/UPI receipt
+router.post('/qr-payments/:orderId/verify', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const { confirmedActualTransaction } = req.body;
+    if (!confirmedActualTransaction) {
+      return res.status(400).json({
+        message: 'Please confirm that you have verified the actual transaction in the restaurant bank/UPI account.',
+      });
+    }
+
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (!['QR', 'UPI'].includes(order.paymentMethod)) {
+      return res.status(400).json({ message: 'This order is not a UPI/QR payment order.' });
+    }
+    if (order.paymentStatus === 'Paid' || order.paymentVerification?.status === 'Verified') {
+      return res.status(409).json({ message: 'This payment has already been verified.' });
+    }
+
+    const now = new Date();
+    order.paymentStatus = 'Paid';
+    order.paymentVerification = order.paymentVerification || { history: [] };
+    order.paymentVerification.status = 'Verified';
+    order.paymentVerification.verifiedBy = req.user._id;
+    order.paymentVerification.verifiedByName = req.user.name;
+    order.paymentVerification.verifiedAt = now;
+    order.paymentVerification.rejectionReason = '';
+    order.paymentVerification.history.push({
+      action: 'Verified',
+      by: req.user._id,
+      byName: req.user.name,
+      reason: 'Actual bank/UPI transaction confirmed by admin',
+      at: now,
+    });
+    await order.save();
+
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        status: 'Verified',
+        verifiedBy: req.user._id,
+        verifiedByName: req.user.name,
+        verifiedAt: now,
+        rejectionReason: '',
+        $push: {
+          verificationHistory: {
+            action: 'Verified',
+            adminId: req.user._id,
+            adminName: req.user.name,
+            note: 'Payment verified against bank/UPI account',
+            at: now,
+          },
+        },
+      }
+    );
+
+    await Notification.create({
+      user: order.user,
+      targetRole: 'customer',
+      title: `Payment Verified: ${order.orderNumber}`,
+      message: `Your UPI QR payment of ₹${order.totalAmount} has been verified!`,
+      type: 'payment',
+      link: '/my-orders',
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${order.user}`).emit('order:updated', order);
+      io.to('role:admin').emit('order:updated', order);
+    }
+
+    sendPaymentStatusEmail({ order, status: 'Paid' }).catch(() => {});
+
+    res.json({ message: 'Payment verified and marked as Paid.', order });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: Reject a QR / UPI payment with reason
+router.post('/qr-payments/:orderId/reject', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) {
+      return res.status(400).json({ message: 'Rejection reason is required.' });
+    }
+
+    const order = await Order.findById(req.params.orderId);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (!['QR', 'UPI'].includes(order.paymentMethod)) {
+      return res.status(400).json({ message: 'This order is not a UPI/QR payment order.' });
+    }
+    if (order.paymentStatus === 'Paid' || order.paymentVerification?.status === 'Verified') {
+      return res.status(409).json({ message: 'Verified payments cannot be rejected.' });
+    }
+
+    const now = new Date();
+    order.paymentStatus = 'Rejected';
+    order.paymentVerification = order.paymentVerification || { history: [] };
+    order.paymentVerification.status = 'Rejected';
+    order.paymentVerification.verifiedBy = req.user._id;
+    order.paymentVerification.verifiedByName = req.user.name;
+    order.paymentVerification.verifiedAt = now;
+    order.paymentVerification.rejectionReason = reason;
+    order.paymentVerification.history.push({
+      action: 'Rejected',
+      by: req.user._id,
+      byName: req.user.name,
+      reason,
+      at: now,
+    });
+    await order.save();
+
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        status: 'Rejected',
+        verifiedBy: req.user._id,
+        verifiedByName: req.user.name,
+        verifiedAt: now,
+        rejectionReason: reason,
+        $push: {
+          verificationHistory: {
+            action: 'Rejected',
+            adminId: req.user._id,
+            adminName: req.user.name,
+            note: reason,
+            at: now,
+          },
+        },
+      }
+    );
+
+    await Notification.create({
+      user: order.user,
+      targetRole: 'customer',
+      title: `Payment Rejected: ${order.orderNumber}`,
+      message: `Your UPI QR payment was rejected: ${reason}. Please submit corrected payment details in My Orders.`,
+      type: 'payment',
+      link: '/my-orders',
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${order.user}`).emit('order:updated', order);
+      io.to('role:admin').emit('order:updated', order);
+    }
+
+    sendPaymentStatusEmail({ order, status: 'Rejected', reason }).catch(() => {});
+
+    res.json({ message: 'Payment rejected and customer notified.', order });
   } catch (err) {
     next(err);
   }

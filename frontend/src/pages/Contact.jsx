@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Phone, Mail, MapPin, Clock, Send, ExternalLink, Instagram, Facebook, Twitter } from 'lucide-react';
+import { Phone, Mail, MapPin, Clock, Send, ExternalLink, Instagram, Facebook, Twitter, MessageCircle, UserCheck } from 'lucide-react';
 import api from '../api/axios';
 import { useSocket } from '../context/SocketContext';
 
@@ -45,9 +45,31 @@ export default function Contact() {
             <Phone className="w-5 h-5 text-red-600 shrink-0" />
             <div>
               <p className="font-bold text-base">Chilli Express Order &amp; Support Desk</p>
-              <p className="text-red-600 font-bold">+91 {settings.contactPhone || '9128666600'} — Click to Call</p>
+              <p className="text-red-600 font-bold">+91 91286 66600 — Click to Call</p>
             </div>
           </a>
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <div className="p-4 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 flex items-center gap-3">
+              <UserCheck className="w-5 h-5 text-[#EAB308] shrink-0" />
+              <div>
+                <p className="font-bold text-sm">Manager</p>
+                <p className="text-xs font-extrabold text-[#2D1B14] dark:text-[#FACC15]">Anish Kumar</p>
+              </div>
+            </div>
+            <a
+              href="https://wa.me/919128666600"
+              target="_blank"
+              rel="noreferrer"
+              className="p-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-3 transition-colors"
+            >
+              <MessageCircle className="w-5 h-5 shrink-0" />
+              <div>
+                <p className="font-bold text-sm">WhatsApp Support</p>
+                <p className="text-xs opacity-90">+91 91286 66600</p>
+              </div>
+            </a>
+          </div>
 
           <a
             href={`mailto:${settings.contactEmail}`}
