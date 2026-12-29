@@ -40,9 +40,12 @@ export default function AddFoodItem() {
       setCategories(cRes.data);
       if (cRes.data.length > 0) setCategory(cRes.data[0]._id);
       const editParam = searchParams.get('edit');
+      const dietaryParam = searchParams.get('dietary');
       if (editParam) {
         const target = fRes.data.find((x) => x._id === editParam);
         if (target) loadExistingDish(target, true);
+      } else if (dietaryParam && ['Pure Veg', 'Veg', 'Non-Veg', 'Vegan', 'Other'].includes(dietaryParam)) {
+        setDietaryType(dietaryParam);
       }
     });
   }, []);
@@ -182,8 +185,8 @@ export default function AddFoodItem() {
 
             <div>
               <label className="text-xs font-bold text-zinc-500">Food Type *</label>
-              <div className="grid grid-cols-3 gap-2 mt-1">
-                {['Pure Veg', 'Non-Veg', 'Vegan'].map((t) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-1">
+                {['Pure Veg', 'Non-Veg', 'Vegan', 'Other'].map((t) => (
                   <button
                     type="button"
                     key={t}

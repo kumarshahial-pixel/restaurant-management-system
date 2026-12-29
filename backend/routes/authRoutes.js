@@ -7,6 +7,7 @@ const RegistrationOtp = require('../models/RegistrationOtp');
 const LoyaltyPoints = require('../models/LoyaltyPoints');
 const { protect } = require('../middleware/authMiddleware');
 const { sendOtpEmail } = require('../utils/emailService');
+const { generateNextCustomerId } = require('../utils/customerId');
 
 const router = express.Router();
 
@@ -165,12 +166,15 @@ router.post('/register', async (req, res, next) => {
       }
     }
 
+    const customerId = await generateNextCustomerId();
+
     const user = await User.create({
       name,
       email,
       phone: phone || '',
       password,
       role: 'customer',
+      customerId,
       loyaltyPoints: startingPoints,
       referredBy,
     });
@@ -187,6 +191,7 @@ router.post('/register', async (req, res, next) => {
       token,
       user: {
         _id: user._id,
+        customerId: user.customerId,
         name: user.name,
         email: user.email,
         phone: user.phone,
@@ -226,11 +231,17 @@ router.post('/login', async (req, res, next) => {
       });
     }
 
+    if (user.role === 'customer' && !user.customerId) {
+      user.customerId = await generateNextCustomerId();
+      await user.save();
+    }
+
     const token = generateToken(user._id);
     res.json({
       token,
       user: {
         _id: user._id,
+        customerId: user.customerId,
         name: user.name,
         email: user.email,
         phone: user.phone,
@@ -253,6 +264,10 @@ router.post('/login', async (req, res, next) => {
 router.get('/me', protect, async (req, res, next) => {
   try {
     const user = await User.findById(req.user._id).populate('wishlist');
+    if (user && user.role === 'customer' && !user.customerId) {
+      user.customerId = await generateNextCustomerId();
+      await user.save();
+    }
     res.json({ user });
   } catch (err) {
     next(err);

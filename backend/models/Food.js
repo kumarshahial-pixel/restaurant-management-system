@@ -13,7 +13,7 @@ const foodSchema = new mongoose.Schema(
     category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
     dietaryType: {
       type: String,
-      enum: ['Pure Veg', 'Veg', 'Non-Veg', 'Vegan'],
+      enum: ['Pure Veg', 'Veg', 'Non-Veg', 'Vegan', 'Other'],
       required: true,
       default: 'Pure Veg',
     },

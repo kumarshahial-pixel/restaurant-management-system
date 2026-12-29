@@ -1,7 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
 const Razorpay = require('razorpay');
-const QRCode = require('qrcode');
 const Order = require('../models/Order');
 const Payment = require('../models/Payment');
 const Coupon = require('../models/Coupon');
@@ -254,10 +253,7 @@ const getDeliveryEvaluation = async ({ address = {}, subtotal = 0, orderType = '
   const matchedSlab =
     slabs.find((s) => distanceKm >= s.minKm && distanceKm <= s.maxKm) || slabs[slabs.length - 1];
   const minOrderRequired = matchedSlab ? matchedSlab.minOrderAmount : 199;
-  const baseDeliveryCharge = Number(settings.deliveryCharge ?? 40);
-  const freeDeliveryThreshold = Number(settings.freeDeliveryThreshold ?? 1000);
-  const freeDeliveryApplied = subtotal >= freeDeliveryThreshold;
-  const deliveryCharge = freeDeliveryApplied ? 0 : baseDeliveryCharge;
+  const deliveryCharge = Number(settings.deliveryCharge ?? 40);
   const threshold = settings.bulkDiscountThreshold || 1500;
   const pct = settings.bulkDiscountPercent || 10;
   const bulkDiscount = subtotal >= threshold ? Math.round((subtotal * pct) / 100) : 0;
@@ -273,17 +269,13 @@ const getDeliveryEvaluation = async ({ address = {}, subtotal = 0, orderType = '
     distanceSource: road.source,
     slabLabel: matchedSlab?.label || `${distanceKm} KM`,
     minOrderRequired,
-    baseDeliveryCharge,
-    freeDeliveryThreshold,
-    freeDeliveryApplied,
+    baseDeliveryCharge: deliveryCharge,
     deliveryCharge,
     bulkDiscount,
     isDeliverable: true,
     meetsMinOrder,
     message: meetsMinOrder
-      ? freeDeliveryApplied
-        ? `Road distance: ${distanceKm} KM (${matchedSlab?.label}). Congratulations! You got FREE Delivery.`
-        : `Road distance: ${distanceKm} KM (${matchedSlab?.label}). Minimum order ₹${minOrderRequired} met.`
+      ? `Road distance: ${distanceKm} KM (${matchedSlab?.label}). Minimum order ₹${minOrderRequired} met. Delivery fee: ₹${deliveryCharge}.`
       : `Minimum order for ${distanceKm} KM (${matchedSlab?.label}) is ₹${minOrderRequired}. Add ₹${minOrderRequired - subtotal} more to proceed.`,
   };
 };
@@ -464,6 +456,47 @@ router.post('/calculate-delivery', protect, async (req, res, next) => {
   }
 });
 
+const buildUpiPaymentPayload = async ({ order, settings }) => {
+  const upiId = settings?.upiPayment?.upiId || '';
+  const merchantName = settings?.upiPayment?.merchantName || settings?.restaurantName || 'Chilli Express';
+  const qrCodeUrl = String(settings?.upiPayment?.qrCodeUrl || '').trim();
+  const amount = Number(order.totalAmount || 0).toFixed(2);
+  const tr = order.upiPaymentRef || order.orderNumber;
+  const tn = `Chilli Express Order ${order.orderNumber}`;
+  const params = new URLSearchParams({
+    pa: upiId,
+    pn: merchantName,
+    tr,
+    tn,
+    am: amount,
+    cu: 'INR',
+  }).toString();
+
+  const upiUri = `upi://pay?${params}`;
+
+  return {
+    orderId: order._id,
+    orderNumber: order.orderNumber,
+    paymentRef: tr,
+    upiId,
+    merchantName,
+    qrCodeUrl,
+    isQrAvailable: Boolean(qrCodeUrl),
+    exactAmount: Number(order.totalAmount),
+    instructions:
+      settings?.upiPayment?.instructions ||
+      'Scan the official Chilli Express UPI QR code, complete the payment for the exact order amount, and optionally upload your payment screenshot.',
+    upiUri,
+    appLinks: {
+      gpay: `tez://upi/pay?${params}`,
+      phonepe: `phonepe://pay?${params}`,
+      paytm: `paytmmp://pay?${params}`,
+      bhim: `bhim://pay?${params}`,
+      other: upiUri,
+    },
+  };
+};
+
 // POST /api/orders - Place COD, QR/UPI, or initiate Razorpay order (with CAPTCHA validation)
 router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, next) => {
   try {
@@ -580,16 +613,41 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
 
     let discountAmount = deliveryEval.bulkDiscount;
     let appliedCoupon = '';
+    let appliedCouponDoc = null;
+    let couponDiscountApplied = 0;
     if (couponCode) {
       const coupon = await Coupon.findOne({ code: couponCode.trim().toUpperCase(), isActive: true });
-      if (coupon && new Date(coupon.validUntil) >= new Date() && subtotal >= coupon.minOrderAmount && coupon.usedCount < coupon.usageLimit) {
-        if (coupon.discountType === 'percentage') {
-          discountAmount += Math.min((subtotal * coupon.discountValue) / 100, coupon.maxDiscount || 500);
-        } else {
-          discountAmount += Math.min(coupon.discountValue, subtotal);
-        }
-        appliedCoupon = coupon.code;
+      if (!coupon) {
+        return res.status(400).json({ message: 'Invalid or inactive coupon code.' });
       }
+      if (coupon.couponScope === 'personal' || coupon.assignedTo) {
+        if (!coupon.assignedTo || coupon.assignedTo.toString() !== req.user._id.toString()) {
+          return res.status(403).json({ message: 'This coupon is not valid for your account.' });
+        }
+      }
+      const now = new Date();
+      if (coupon.validFrom && new Date(coupon.validFrom) > now) {
+        return res.status(400).json({ message: 'This coupon is not active yet.' });
+      }
+      if (new Date(coupon.validUntil) < now) {
+        return res.status(400).json({ message: 'This coupon has expired.' });
+      }
+      if (coupon.usedCount >= coupon.usageLimit) {
+        return res.status(400).json({ message: 'Coupon usage limit has been reached.' });
+      }
+      if (subtotal < coupon.minOrderAmount) {
+        return res.status(400).json({ message: `Minimum order amount ₹${coupon.minOrderAmount} required for this coupon.` });
+      }
+      if (coupon.discountType === 'percentage') {
+        couponDiscountApplied = Math.round(
+          Math.min((subtotal * coupon.discountValue) / 100, coupon.maxDiscount || 500)
+        );
+      } else {
+        couponDiscountApplied = Math.round(Math.min(coupon.discountValue, subtotal));
+      }
+      discountAmount += couponDiscountApplied;
+      appliedCoupon = coupon.code;
+      appliedCouponDoc = coupon;
     }
 
     const user = await User.findById(req.user._id);
@@ -604,52 +662,6 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
     const deliveryCharge = deliveryEval.deliveryCharge;
     const totalAmount = Math.max(1, Math.round(taxableAmount + gstAmount + deliveryCharge));
 
-const buildUpiPaymentPayload = async ({ order, settings }) => {
-  const upiId = settings?.upiPayment?.upiId || '';
-  const merchantName = settings?.upiPayment?.merchantName || settings?.restaurantName || 'Chilli Express';
-  const amount = Number(order.totalAmount || 0).toFixed(2);
-  const tr = order.upiPaymentRef || order.orderNumber;
-  const tn = `Chilli Express Order ${order.orderNumber}`;
-  const params = new URLSearchParams({
-    pa: upiId,
-    pn: merchantName,
-    tr,
-    tn,
-    am: amount,
-    cu: 'INR',
-  }).toString();
-
-  const upiUri = `upi://pay?${params}`;
-  const dynamicQrDataUrl = upiId
-    ? await QRCode.toDataURL(upiUri, {
-        width: 320,
-        margin: 2,
-        color: { dark: '#2D1B14', light: '#FFFFFF' },
-      })
-    : '';
-
-  return {
-    orderId: order._id,
-    orderNumber: order.orderNumber,
-    paymentRef: tr,
-    upiId,
-    merchantName,
-    exactAmount: Number(order.totalAmount),
-    instructions:
-      settings?.upiPayment?.instructions ||
-      'Complete the UPI payment for the exact order amount and upload your payment screenshot for verification.',
-    upiUri,
-    appLinks: {
-      gpay: `tez://upi/pay?${params}`,
-      phonepe: `phonepe://pay?${params}`,
-      paytm: `paytmmp://pay?${params}`,
-      bhim: `bhim://pay?${params}`,
-      other: upiUri,
-    },
-    dynamicQrDataUrl,
-  };
-};
-
     const orderNumber = `CE-ORD-${Date.now().toString().slice(-6)}`;
     const isOnline = paymentMethod === 'Razorpay';
     const isUpiFlow = paymentMethod === 'QR' || paymentMethod === 'UPI';
@@ -659,6 +671,12 @@ const buildUpiPaymentPayload = async ({ order, settings }) => {
     let screenshotUrl = '';
     if (isUpiFlow) {
       upiIdUsed = String(settings?.upiPayment?.upiId || '').trim();
+      const adminQrUrl = String(settings?.upiPayment?.qrCodeUrl || '').trim();
+      if (!adminQrUrl) {
+        return res.status(400).json({
+          message: 'UPI QR payment is currently unavailable because the restaurant has not uploaded a QR code yet.',
+        });
+      }
       if (!upiIdUsed) {
         return res.status(400).json({
           message: 'UPI / QR payment is currently unavailable because the restaurant UPI ID is not configured.',
@@ -830,6 +848,21 @@ const buildUpiPaymentPayload = async ({ order, settings }) => {
 
     for (const it of verifiedItems) {
       await Food.findByIdAndUpdate(it.food, { $inc: { orderCount: it.quantity } });
+    }
+
+    if (appliedCouponDoc) {
+      await Coupon.findByIdAndUpdate(appliedCouponDoc._id, {
+        $inc: { usedCount: 1 },
+        $push: {
+          usedBy: {
+            user: req.user._id,
+            orderId: order._id,
+            orderNumber: order.orderNumber,
+            discountApplied: couponDiscountApplied,
+            usedAt: new Date(),
+          },
+        },
+      });
     }
 
     await Notification.create({
@@ -1111,7 +1144,9 @@ router.get('/', protect, authorize('admin', 'kitchen', 'staff'), async (req, res
         filter.createdAt = { $gte: start, $lte: end };
       }
     }
-    const orders = await Order.find(filter).sort({ createdAt: -1 });
+    const orders = await Order.find(filter)
+      .populate('user', 'customerId name email phone')
+      .sort({ createdAt: -1 });
     res.json(orders);
   } catch (err) {
     next(err);

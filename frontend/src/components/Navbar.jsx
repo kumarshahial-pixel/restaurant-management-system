@@ -15,10 +15,13 @@ import {
   ChevronDown,
   KeyRound,
   CalendarCheck,
+  Bell,
+  Gift,
 } from 'lucide-react';
 import Logo from './Logo';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
+import { useSocket } from '../context/SocketContext';
 import api from '../api/axios';
 
 const labels = {
@@ -47,10 +50,14 @@ const labels = {
 export default function Navbar() {
   const { user, logout, darkMode, setDarkMode, lang, setLang } = useAuth();
   const { totalCount } = useCart();
+  const { socket, addToast } = useSocket();
   const [open, setOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [notifMenuOpen, setNotifMenuOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
   const [announcement, setAnnouncement] = useState('');
   const profileMenuRef = useRef(null);
+  const notifMenuRef = useRef(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -58,10 +65,32 @@ export default function Navbar() {
       if (profileMenuRef.current && !profileMenuRef.current.contains(e.target)) {
         setProfileMenuOpen(false);
       }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(e.target)) {
+        setNotifMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutsideClick);
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    api.get('/admin/notifications').then(({ data }) => {
+      if (Array.isArray(data)) setNotifications(data);
+    }).catch(() => {});
+  }, [user]);
+
+  useEffect(() => {
+    if (!socket || !user) return;
+    const onNewNotif = (notif) => {
+      setNotifications((prev) => [notif, ...prev]);
+      if (notif?.type === 'coupon') {
+        addToast(notif.title || 'New Personal Coupon!', notif.message, 'success');
+      }
+    };
+    socket.on('notification:new', onNewNotif);
+    return () => socket.off('notification:new', onNewNotif);
+  }, [socket, user]);
 
   const handleLogout = () => {
     setProfileMenuOpen(false);
@@ -154,6 +183,70 @@ export default function Navbar() {
             </button>
 
             {user && (
+              <div className="relative" ref={notifMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setNotifMenuOpen((p) => !p)}
+                  className="relative p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  title="Notifications"
+                >
+                  <Bell className="w-4 h-4 text-zinc-700 dark:text-zinc-200" />
+                  {notifications.filter((n) => !n.isRead).length > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 bg-red-600 text-white text-[10px] font-bold min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center">
+                      {notifications.filter((n) => !n.isRead).length}
+                    </span>
+                  )}
+                </button>
+                {notifMenuOpen && (
+                  <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 shadow-2xl z-50 overflow-hidden">
+                    <div className="px-4 py-2.5 bg-[#2D1B14] text-white flex items-center justify-between text-xs font-extrabold">
+                      <span>Notifications</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.patch('/admin/notifications/read-all');
+                          setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+                        }}
+                        className="text-[#FACC15] hover:underline"
+                      >
+                        Mark all read
+                      </button>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-zinc-100 dark:divide-zinc-800">
+                      {notifications.length === 0 ? (
+                        <p className="p-4 text-center text-xs text-zinc-500">No notifications yet.</p>
+                      ) : (
+                        notifications.slice(0, 8).map((n) => (
+                          <div
+                            key={n._id}
+                            onClick={() => {
+                              if (!n.isRead) {
+                                api.patch(`/admin/notifications/${n._id}/read`).catch(() => {});
+                                setNotifications((prev) => prev.map((x) => (x._id === n._id ? { ...x, isRead: true } : x)));
+                              }
+                              setNotifMenuOpen(false);
+                              if (n.type === 'coupon') navigate('/profile?tab=coupons');
+                              else if (n.link) navigate(n.link);
+                            }}
+                            className={`p-3 cursor-pointer hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 text-xs ${
+                              !n.isRead ? 'bg-amber-50/70 dark:bg-amber-950/20' : ''
+                            }`}
+                          >
+                            <p className="font-extrabold flex items-center gap-1.5">
+                              {n.type === 'coupon' && <Gift className="w-3.5 h-3.5 text-red-600 shrink-0" />}
+                              <span className="truncate">{n.title}</span>
+                            </p>
+                            <p className="text-[11px] text-zinc-600 dark:text-zinc-300 mt-0.5 line-clamp-2">{n.message}</p>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {user && (
               <Link
                 to="/wishlist"
                 className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 hidden sm:flex"
@@ -208,6 +301,9 @@ export default function Navbar() {
                     <div className="px-4 py-2.5 border-b border-zinc-100 dark:border-zinc-800">
                       <p className="text-sm font-extrabold text-[#2D1B14] dark:text-white truncate">{user.name}</p>
                       <p className="text-xs text-[#6B4F43] dark:text-zinc-400 truncate">{user.email}</p>
+                      {user.customerId && (
+                        <p className="text-[11px] font-mono font-extrabold text-red-600 mt-0.5">{user.customerId}</p>
+                      )}
                     </div>
                     <Link
                       to="/profile"
@@ -218,6 +314,17 @@ export default function Navbar() {
                       <User className="w-4 h-4 text-[#B91C1C]" />
                       Profile &amp; Account Settings
                     </Link>
+                    {user.role === 'customer' && (
+                      <Link
+                        to="/profile?tab=coupons"
+                        onClick={() => setProfileMenuOpen(false)}
+                        role="menuitem"
+                        className="flex items-center gap-2.5 px-4 py-2.5 text-xs font-bold text-[#2D1B14] dark:text-zinc-200 hover:bg-[#FFF8F0] dark:hover:bg-zinc-800 hover:text-[#B91C1C]"
+                      >
+                        <Gift className="w-4 h-4 text-[#B91C1C]" />
+                        My Coupons
+                      </Link>
+                    )}
                     <Link
                       to="/change-password"
                       onClick={() => setProfileMenuOpen(false)}

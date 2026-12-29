@@ -120,7 +120,9 @@ export default function AdminPaymentSettings({ settings, onSaved }) {
         </div>
         <div>
           <span className="text-[#6B4F43] dark:text-zinc-400 font-bold block">QR Image</span>
-          <strong className="text-sm">{upi.qrCodeUrl ? 'Uploaded' : 'Dynamic QR Only'}</strong>
+          <strong className={`text-sm ${upi.qrCodeUrl ? 'text-emerald-600' : 'text-red-600'}`}>
+            {upi.qrCodeUrl ? 'Uploaded' : 'Not Uploaded (UPI QR Unavailable)'}
+          </strong>
         </div>
       </div>
 

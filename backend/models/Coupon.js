@@ -13,8 +13,51 @@ const couponSchema = new mongoose.Schema(
     usageLimit: { type: Number, default: 100 },
     usedCount: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
+    couponScope: {
+      type: String,
+      enum: ['public', 'personal'],
+      default: 'public',
+      index: true,
+    },
+    assignedTo: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
+    },
+    assignedCustomerId: {
+      type: String,
+      default: '',
+      trim: true,
+      index: true,
+    },
+    adminNote: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    allowStacking: {
+      type: Boolean,
+      default: false,
+    },
+    createdBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    usedBy: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
+        orderNumber: { type: String, default: '' },
+        discountApplied: { type: Number, default: 0 },
+        usedAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );
+
+couponSchema.index({ couponScope: 1, assignedTo: 1, isActive: 1 });
 
 module.exports = mongoose.model('Coupon', couponSchema);

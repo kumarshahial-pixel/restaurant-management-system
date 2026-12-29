@@ -69,6 +69,7 @@ export default function Checkout() {
 
   const [couponCode, setCouponCode] = useState('');
   const [couponDiscount, setCouponDiscount] = useState(0);
+  const [myPersonalCoupons, setMyPersonalCoupons] = useState([]);
   const [redeemPoints, setRedeemPoints] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState('UPI');
   const [instructions, setInstructions] = useState('');
@@ -107,7 +108,16 @@ export default function Checkout() {
       return;
     }
     api.get('/admin/settings').then(({ data }) => {
-      if (data) setSettings(data);
+      if (data) {
+        setSettings(data);
+        const qrOk = (data?.upiPayment?.isEnabled ?? true) && Boolean(data?.upiPayment?.qrCodeUrl) && Boolean(data?.upiPayment?.upiId);
+        if (!qrOk) setPaymentMethod('COD');
+      }
+    }).catch(() => {});
+    api.get('/coupons/my').then(({ data }) => {
+      if (Array.isArray(data)) {
+        setMyPersonalCoupons(data.filter((c) => c.computedStatus === 'Active'));
+      }
     }).catch(() => {});
     loadCaptcha();
   }, [user, navigate]);
@@ -193,7 +203,7 @@ export default function Checkout() {
   };
 
   const handleDownloadQr = async () => {
-    const qrSrc = activeUpiSession?.upiPayment?.dynamicQrDataUrl || resolveMediaUrl(settings?.upiPayment?.qrCodeUrl);
+    const qrSrc = resolveMediaUrl(activeUpiSession?.upiPayment?.qrCodeUrl || settings?.upiPayment?.qrCodeUrl);
     if (!qrSrc) return;
     try {
       const resp = await fetch(qrSrc);
@@ -215,18 +225,18 @@ export default function Checkout() {
     setSelectedUpiApp(appName);
     setUpiLaunchNote('');
     if (!deepLink) {
-      setUpiLaunchNote(`Unable to launch ${appName}. Please scan the Dynamic QR Code below or pay using UPI ID.`);
+      setUpiLaunchNote(`Unable to launch ${appName}. Please scan the restaurant UPI QR code below or pay using UPI ID.`);
       return;
     }
     try {
       window.location.href = deepLink;
       setTimeout(() => {
         setUpiLaunchNote(
-          `Opened ${appName} for ₹${activeUpiSession?.upiPayment?.exactAmount}. If you are on a desktop or the app did not open, scan the Dynamic QR Code below with any UPI app, then upload your payment screenshot.`
+          `Opened ${appName} for ₹${activeUpiSession?.upiPayment?.exactAmount}. If you are on a desktop or the app did not open, scan the restaurant UPI QR code below with any UPI app, then optionally upload your payment screenshot.`
         );
       }, 900);
     } catch {
-      setUpiLaunchNote(`Could not open ${appName} automatically. Please scan the Dynamic QR Code below.`);
+      setUpiLaunchNote(`Could not open ${appName} automatically. Please scan the restaurant UPI QR code below.`);
     }
   };
 
@@ -259,15 +269,16 @@ export default function Checkout() {
   const totalDiscount = bulkDiscount + couponDiscount + pointsDiscount;
   const taxableAmount = Math.max(0, subtotal - totalDiscount);
   const gst = Math.round((taxableAmount * (settings.gstPercent || 0)) / 100);
-  const freeDeliveryThreshold = Number(settings.freeDeliveryThreshold ?? deliveryInfo.freeDeliveryThreshold ?? 1000);
-  const isFreeDelivery = orderType === 'Delivery' && subtotal >= freeDeliveryThreshold;
-  const delivery = orderType === 'Delivery' ? (isFreeDelivery ? 0 : Number(deliveryInfo.deliveryCharge ?? settings.deliveryCharge ?? 40)) : 0;
+  const delivery = orderType === 'Delivery' ? Number(deliveryInfo.deliveryCharge ?? settings.deliveryCharge ?? 40) : 0;
   const grandTotal = Math.max(1, Math.round(taxableAmount + gst + delivery));
 
-  const applyCoupon = async () => {
+  const applyCoupon = async (codeOverride) => {
+    const codeToApply = (typeof codeOverride === 'string' ? codeOverride : couponCode).trim().toUpperCase();
+    if (!codeToApply) return;
     setError('');
     try {
-      const { data } = await api.post('/coupons/validate', { code: couponCode, subtotal });
+      const { data } = await api.post('/coupons/validate', { code: codeToApply, subtotal });
+      setCouponCode(data.coupon.code);
       setCouponDiscount(data.discount);
       addToast('Coupon Applied!', `Saved ₹${data.discount} with ${data.coupon.code}`, 'success');
     } catch (err) {
@@ -405,27 +416,28 @@ export default function Checkout() {
               )}
             </div>
 
-            {/* Dynamic Order-Specific QR Code */}
+            {/* Official Admin-Uploaded Restaurant QR Code */}
             <div className="grid md:grid-cols-2 gap-6 items-center p-5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800">
               <div className="bg-white p-5 rounded-2xl border border-[#EAD8C8] flex flex-col items-center justify-center text-center space-y-2.5">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-[#2D1B14]">
                   {upiPayment?.merchantName || 'Chilli Express'}
                 </p>
-                {upiPayment?.dynamicQrDataUrl ? (
+                {upiPayment?.qrCodeUrl ? (
                   <img
-                    src={upiPayment.dynamicQrDataUrl}
-                    alt="Dynamic Order UPI QR Code"
+                    src={resolveMediaUrl(upiPayment.qrCodeUrl)}
+                    alt="Official Restaurant UPI QR Code"
                     className="w-48 h-48 object-contain rounded-xl"
                   />
                 ) : (
-                  <div className="w-48 h-48 flex items-center justify-center text-xs text-zinc-500">
-                    Dynamic QR unavailable
+                  <div className="w-48 h-48 flex flex-col items-center justify-center text-xs text-red-600 font-bold p-4 border border-dashed border-red-300 rounded-xl">
+                    <QrCode className="w-8 h-8 mb-2 opacity-50" />
+                    UPI QR payment is currently unavailable.
                   </div>
                 )}
                 <p className="text-sm font-extrabold text-[#2D1B14]">
-                  Scan &amp; Pay Exact: <span className="text-red-600">₹{upiPayment?.exactAmount}</span>
+                  Pay Exact Amount: <span className="text-red-600">₹{upiPayment?.exactAmount}</span>
                 </p>
-                {upiPayment?.dynamicQrDataUrl && (
+                {upiPayment?.qrCodeUrl && (
                   <button
                     type="button"
                     onClick={handleDownloadQr}
@@ -770,6 +782,46 @@ export default function Checkout() {
               </div>
             )}
 
+            {myPersonalCoupons.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-[#6B4F43] dark:text-amber-300">
+                  Your Personal Coupons
+                </p>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  {myPersonalCoupons.map((c) => {
+                    const eligible = subtotal >= (c.minOrderAmount || 0);
+                    return (
+                      <div
+                        key={c._id}
+                        className="p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-xs text-red-600">{c.code}</p>
+                          <p className="text-[11px] font-semibold text-[#2D1B14] dark:text-zinc-200 truncate">
+                            {c.discountType === 'percentage'
+                              ? `${c.discountValue}% OFF (max ₹${c.maxDiscount})`
+                              : `₹${c.discountValue} OFF`}{' '}
+                            • Min ₹{c.minOrderAmount}
+                          </p>
+                          <p className="text-[10px] text-[#6B4F43] dark:text-zinc-400">
+                            Exp: {new Date(c.validUntil).toLocaleDateString('en-IN')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!eligible}
+                          onClick={() => applyCoupon(c.code)}
+                          className="px-3 py-1.5 rounded-lg bg-[#2D1B14] hover:bg-red-700 text-white text-[11px] font-bold disabled:opacity-40 shrink-0"
+                        >
+                          {eligible ? 'Apply' : `Min ₹${c.minOrderAmount}`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="flex gap-2">
               <input
                 value={couponCode}
@@ -779,7 +831,7 @@ export default function Checkout() {
               />
               <button
                 type="button"
-                onClick={applyCoupon}
+                onClick={() => applyCoupon()}
                 className="px-5 py-3 rounded-xl bg-[#2D1B14] text-white text-xs font-extrabold hover:bg-red-700 transition-colors"
               >
                 Apply
@@ -802,11 +854,16 @@ export default function Checkout() {
             )}
           </div>
 
-          {/* 3. Payment Method (UPI, Dynamic QR, COD — Razorpay hidden from customer UI) */}
+          {/* 3. Payment Method (UPI, Admin QR, COD — Razorpay hidden from customer UI) */}
           <div className="p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-4 shadow-sm">
             <h2 className="font-extrabold text-lg text-[#2D1B14] dark:text-white">3. Payment Method</h2>
+            {!((settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId)) && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-xs font-bold text-amber-900 dark:text-amber-200">
+                UPI QR payment is currently unavailable. Please choose Cash on Delivery.
+              </div>
+            )}
             <div className="grid sm:grid-cols-3 gap-3">
-              {(settings?.upiPayment?.isEnabled ?? true) && (
+              {(settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('UPI')}
@@ -824,7 +881,7 @@ export default function Checkout() {
                 </button>
               )}
 
-              {(settings?.upiPayment?.isEnabled ?? true) && (
+              {(settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('QR')}
@@ -836,8 +893,8 @@ export default function Checkout() {
                 >
                   <QrCode className="w-6 h-6 text-[#B91C1C] shrink-0" />
                   <div>
-                    <p className="font-extrabold text-sm">Dynamic UPI QR</p>
-                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Scan exact ₹{grandTotal} QR</p>
+                    <p className="font-extrabold text-sm">UPI QR Payment</p>
+                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Scan Restaurant QR • ₹{grandTotal}</p>
                   </div>
                 </button>
               )}
@@ -859,15 +916,15 @@ export default function Checkout() {
               </button>
             </div>
 
-            {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (
+            {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
               <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 text-xs space-y-1.5">
                 <p className="font-extrabold text-[#2D1B14] dark:text-[#FACC15]">
                   {paymentMethod === 'UPI'
-                    ? 'Mobile UPI App & Dynamic QR Ready'
-                    : 'Order-Specific Dynamic UPI QR Code'}
+                    ? 'Mobile UPI App & Official Restaurant QR Ready'
+                    : 'Official Restaurant UPI QR Code'}
                 </p>
                 <p className="text-[#4B362E] dark:text-zinc-300">
-                  Click <strong>Proceed to Pay ₹{grandTotal}</strong> below to generate your unique order reference, launch Google Pay / PhonePe / Paytm / BHIM (or scan the exact-amount QR code), and upload your payment screenshot.
+                  Click <strong>Proceed to Pay ₹{grandTotal}</strong> below to generate your unique order reference, scan the official Chilli Express UPI QR code (or launch GPay / PhonePe / Paytm / BHIM), and optionally upload your payment screenshot.
                 </p>
               </div>
             )}
@@ -960,25 +1017,10 @@ export default function Checkout() {
             )}
             <div className="flex justify-between">
               <span>Delivery Charge</span>
-              <span className={`font-bold ${isFreeDelivery ? 'text-emerald-600' : ''}`}>
-                {orderType !== 'Delivery'
-                  ? '₹0 (Pickup / Dine-In)'
-                  : isFreeDelivery
-                  ? 'Free Delivery (₹0)'
-                  : `₹${delivery}`}
+              <span className="font-bold">
+                {orderType !== 'Delivery' ? '₹0 (Pickup / Dine-In)' : `₹${delivery}`}
               </span>
             </div>
-
-            {isFreeDelivery && deliveryInfo.isDeliverable && (
-              <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold text-center">
-                Congratulations! You got FREE Delivery.
-              </div>
-            )}
-            {orderType === 'Delivery' && !isFreeDelivery && (
-              <div className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                Add ₹{freeDeliveryThreshold - subtotal} more to get FREE Delivery!
-              </div>
-            )}
 
             <div className="pt-3 border-t border-[#F0E2D6] dark:border-zinc-800 flex justify-between text-xl font-extrabold text-[#2D1B14] dark:text-white">
               <span>Final Payable Amount</span>

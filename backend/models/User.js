@@ -12,6 +12,12 @@ const userSchema = new mongoose.Schema(
       enum: ['customer', 'admin', 'staff', 'kitchen'],
       default: 'customer',
     },
+    customerId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
     avatar: { type: String, default: '' },
     address: {
       street: { type: String, default: '' },

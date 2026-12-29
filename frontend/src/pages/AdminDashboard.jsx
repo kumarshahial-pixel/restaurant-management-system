@@ -35,6 +35,8 @@ import {
   Volume2,
   VolumeX,
   CheckCheck,
+  Users,
+  Gift,
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import api from '../api/axios';
@@ -44,6 +46,9 @@ import AdminPaymentSettings from '../components/AdminPaymentSettings';
 import AdminQrVerification from '../components/AdminQrVerification';
 import AdminRevenueAnalytics from '../components/AdminRevenueAnalytics';
 import AdminSalesReport from '../components/AdminSalesReport';
+import AdminManageFood from '../components/AdminManageFood';
+import AdminCustomerInsights from '../components/AdminCustomerInsights';
+import AdminPersonalCoupons from '../components/AdminPersonalCoupons';
 import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -67,7 +72,9 @@ const SIDEBAR_ITEMS = [
   { id: 'orders', label: 'All Orders (Quick)', icon: ShoppingBag },
   { id: 'payments', label: 'Payment Management', icon: CreditCard },
   { id: 'support-tickets', label: 'Support Tickets', icon: Headphones },
-  { id: 'coupons', label: 'Coupons and Offers', icon: Tag },
+  { id: 'customers', label: 'Customer Insights', icon: Users },
+  { id: 'personal-coupons', label: 'Personalized Coupons', icon: Gift },
+  { id: 'coupons', label: 'Public Coupons', icon: Tag },
   { id: 'reviews', label: 'Reviews', icon: MessageSquare },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'settings', label: 'Restaurant & Delivery Settings', icon: Settings },
@@ -85,6 +92,7 @@ export default function AdminDashboard() {
   const [searchTerm, setSearchTerm] = useState('');
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [soundBlocked, setSoundBlocked] = useState(false);
+  const [preselectedCouponCustomer, setPreselectedCouponCustomer] = useState(null);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifPerm, setNotifPerm] = useState(() => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'));
   const [newOrderIds, setNewOrderIds] = useState(new Set());
@@ -382,26 +390,26 @@ export default function AdminDashboard() {
         className={`fixed inset-y-0 left-0 z-50 md:static ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         } ${
-          collapsed ? 'w-20' : 'w-72'
+          collapsed ? 'w-[68px]' : 'w-64'
         } shrink-0 bg-[#2D1B14] text-amber-50/90 border-r border-[#4B3025] flex flex-col transition-all duration-300`}
       >
-        <div className="p-4 flex items-center justify-between border-b border-[#4B3025]">
+        <div className="p-3.5 flex items-center justify-between border-b border-[#4B3025]">
           {!collapsed && <Logo light />}
           <button
             onClick={() => setCollapsed(!collapsed)}
-            className="hidden md:inline-flex p-2 rounded-xl hover:bg-[#3E261C] text-amber-200"
+            className="hidden md:inline-flex p-1.5 rounded-xl hover:bg-[#3E261C] text-amber-200"
           >
-            {collapsed ? <PanelLeftOpen className="w-5 h-5" /> : <PanelLeftClose className="w-5 h-5" />}
+            {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
           <button
             onClick={() => setMobileMenuOpen(false)}
-            className="md:hidden p-2 rounded-xl hover:bg-[#3E261C] text-amber-200"
+            className="md:hidden p-1.5 rounded-xl hover:bg-[#3E261C] text-amber-200"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-1">
+        <div className="flex-1 overflow-y-auto p-2.5 space-y-1">
           {SIDEBAR_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -409,14 +417,14 @@ export default function AdminDashboard() {
                 key={item.id}
                 onClick={() => handleNavClick(item.id)}
                 title={item.label}
-                className={`w-full flex items-center gap-3.5 px-3.5 py-3 rounded-xl text-sm font-bold transition-colors ${
+                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[12.5px] font-semibold leading-tight transition-colors ${
                   tab === item.id ? 'bg-[#B91C1C] text-white shadow' : 'text-amber-100/80 hover:bg-[#3E261C] hover:text-white'
                 }`}
               >
-                <Icon className="w-5 h-5 shrink-0" />
+                <Icon className="w-4 h-4 shrink-0" />
                 {!collapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
                 {item.id === 'online-orders' && newOrderIds.size > 0 && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-xs font-extrabold">
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-[10px] font-extrabold">
                     {newOrderIds.size}
                   </span>
                 )}
@@ -663,9 +671,23 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {tab === 'foods' && renderFoodTable(foods)}
-          {tab === 'veg-menu' && renderFoodTable(foods.filter((f) => f.dietaryType !== 'Non-Veg'))}
+          {tab === 'foods' && <AdminManageFood foods={foods} categories={categories} onRefresh={loadAll} />}
+          {tab === 'veg-menu' && renderFoodTable(foods.filter((f) => ['Pure Veg', 'Veg', 'Vegan'].includes(f.dietaryType)))}
           {tab === 'non-veg-menu' && renderFoodTable(foods.filter((f) => f.dietaryType === 'Non-Veg'))}
+          {tab === 'customers' && (
+            <AdminCustomerInsights
+              onIssueCouponForCustomer={(cust) => {
+                setPreselectedCouponCustomer(cust);
+                setTab('personal-coupons');
+              }}
+            />
+          )}
+          {tab === 'personal-coupons' && (
+            <AdminPersonalCoupons
+              preselectedCustomer={preselectedCouponCustomer}
+              onClearPreselected={() => setPreselectedCouponCustomer(null)}
+            />
+          )}
 
           {tab === 'categories' && (
             <div className="space-y-4">
@@ -724,6 +746,7 @@ export default function AdminDashboard() {
                   <div>
                     <p className="font-extrabold text-red-600">{o.orderNumber} • ₹{o.totalAmount} • <span className="text-xs font-bold text-zinc-600 dark:text-zinc-300">{o.orderType}</span></p>
                     <p className="text-xs text-zinc-500">
+                      {o.user?.customerId ? <span className="font-mono font-bold text-[#2D1B14] dark:text-amber-300 mr-1.5">[{o.user.customerId}]</span> : null}
                       {o.customerName} ({o.customerPhone}) • {o.paymentMethod} ({o.paymentStatus})
                       {o.orderType === 'Delivery' && o.deliveryDistanceKm ? ` • ${o.deliveryDistanceKm} KM` : ''}
                     </p>

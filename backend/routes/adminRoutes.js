@@ -10,9 +10,11 @@ const Notification = require('../models/Notification');
 const Membership = require('../models/Membership');
 const LoyaltyPoints = require('../models/LoyaltyPoints');
 const RestaurantSettings = require('../models/RestaurantSettings');
+const Coupon = require('../models/Coupon');
 const { protect, authorize } = require('../middleware/authMiddleware');
 const { upload, uploadImage } = require('../utils/upload');
 const { sendPaymentStatusEmail } = require('../utils/emailService');
+const { backfillMissingCustomerIds } = require('../utils/customerId');
 
 const router = express.Router();
 
@@ -763,11 +765,235 @@ router.get('/sales-report', protect, authorize('admin'), async (req, res, next) 
   }
 });
 
-// ADMIN: Customers list
+// ADMIN: Customers list with actual MongoDB order analytics
 router.get('/customers', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const customers = await User.find({ role: 'customer' }).sort({ createdAt: -1 });
-    res.json(customers);
+    await backfillMissingCustomerIds();
+    const [customers, allOrders] = await Promise.all([
+      User.find({ role: 'customer' })
+        .select('customerId name email phone createdAt isActive loyaltyPoints membershipTier')
+        .sort({ createdAt: -1 })
+        .lean(),
+      Order.find({ user: { $ne: null } })
+        .select('user orderNumber totalAmount status paymentStatus items createdAt')
+        .sort({ createdAt: -1 })
+        .lean(),
+    ]);
+
+    const ordersByUser = new Map();
+    for (const o of allOrders) {
+      const uid = String(o.user);
+      if (!ordersByUser.has(uid)) ordersByUser.set(uid, []);
+      ordersByUser.get(uid).push(o);
+    }
+
+    const enriched = customers.map((c) => {
+      const userOrders = ordersByUser.get(String(c._id)) || [];
+      let totalOrders = userOrders.length;
+      let completedPaidOrders = 0;
+      let cancelledOrders = 0;
+      let totalAmountSpent = 0;
+      let lastOrderDate = userOrders.length > 0 ? userOrders[0].createdAt : null;
+      const itemCounts = new Map();
+
+      for (const o of userOrders) {
+        const isCancelled = o.status === 'Cancelled';
+        const isPaid = o.paymentStatus === 'Paid' && !isCancelled;
+        if (isCancelled) cancelledOrders += 1;
+        if (isPaid) {
+          completedPaidOrders += 1;
+          totalAmountSpent += Number(o.totalAmount || 0);
+        }
+        if (!isCancelled && Array.isArray(o.items)) {
+          for (const it of o.items) {
+            const key = it.name || 'Item';
+            itemCounts.set(key, (itemCounts.get(key) || 0) + Number(it.quantity || 1));
+          }
+        }
+      }
+
+      const topItems = Array.from(itemCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([name, qty]) => ({ name, qty }));
+
+      const averageOrderValue = completedPaidOrders > 0 ? Math.round(totalAmountSpent / completedPaidOrders) : 0;
+
+      return {
+        ...c,
+        totalOrders,
+        completedPaidOrders,
+        cancelledOrders,
+        totalAmountSpent: Math.round(totalAmountSpent),
+        lastOrderDate,
+        averageOrderValue,
+        topItems,
+      };
+    });
+
+    res.json(enriched);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Single Customer Monthly & Yearly Order Analytics
+router.get('/customers/:id/analytics', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const customer = await User.findById(req.params.id)
+      .select('customerId name email phone createdAt isActive loyaltyPoints membershipTier address')
+      .lean();
+    if (!customer || customer.role === 'admin') {
+      return res.status(404).json({ message: 'Customer not found' });
+    }
+
+    const nowIst = toIST(new Date());
+    const selectedYear = parseInt(req.query.year, 10) || nowIst.getUTCFullYear();
+    const selectedMonth = parseInt(req.query.month, 10) || nowIst.getUTCMonth() + 1; // 1-12
+
+    const [orders, assignedCoupons] = await Promise.all([
+      Order.find({ user: customer._id }).sort({ createdAt: -1 }).lean(),
+      Coupon.find({ couponScope: 'personal', assignedTo: customer._id }).sort({ createdAt: -1 }).lean(),
+    ]);
+
+    const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const monthlyChart = MONTH_NAMES.map((m, idx) => ({
+      month: m,
+      monthNum: idx + 1,
+      totalOrders: 0,
+      paidOrders: 0,
+      cancelledOrders: 0,
+      amountSpent: 0,
+    }));
+
+    const yearWiseMap = new Map();
+    const selectedMonthOrders = [];
+    const selectedYearOrders = [];
+    const itemMap = new Map();
+
+    let allTotalOrders = orders.length;
+    let allPaidOrders = 0;
+    let allCancelledOrders = 0;
+    let allAmountSpent = 0;
+
+    for (const o of orders) {
+      const ist = toIST(new Date(o.createdAt));
+      const y = ist.getUTCFullYear();
+      const m = ist.getUTCMonth() + 1;
+      const isCancelled = o.status === 'Cancelled';
+      const isPaid = o.paymentStatus === 'Paid' && !isCancelled;
+      const amt = Number(o.totalAmount || 0);
+
+      if (isCancelled) allCancelledOrders += 1;
+      if (isPaid) {
+        allPaidOrders += 1;
+        allAmountSpent += amt;
+      }
+
+      if (!isCancelled && Array.isArray(o.items)) {
+        for (const it of o.items) {
+          const prev = itemMap.get(it.name) || { name: it.name, qty: 0, spend: 0 };
+          prev.qty += Number(it.quantity || 1);
+          if (isPaid) prev.spend += Number(it.price || 0) * Number(it.quantity || 1);
+          itemMap.set(it.name, prev);
+        }
+      }
+
+      if (!yearWiseMap.has(y)) {
+        yearWiseMap.set(y, { year: y, totalOrders: 0, paidOrders: 0, cancelledOrders: 0, amountSpent: 0 });
+      }
+      const yEntry = yearWiseMap.get(y);
+      yEntry.totalOrders += 1;
+      if (isCancelled) yEntry.cancelledOrders += 1;
+      if (isPaid) {
+        yEntry.paidOrders += 1;
+        yEntry.amountSpent += amt;
+      }
+
+      if (y === selectedYear) {
+        selectedYearOrders.push(o);
+        const bucket = monthlyChart[m - 1];
+        bucket.totalOrders += 1;
+        if (isCancelled) bucket.cancelledOrders += 1;
+        if (isPaid) {
+          bucket.paidOrders += 1;
+          bucket.amountSpent += amt;
+        }
+        if (m === selectedMonth) {
+          selectedMonthOrders.push(o);
+        }
+      }
+    }
+
+    const monthlyStats = {
+      totalOrders: selectedMonthOrders.length,
+      completedPaidOrders: selectedMonthOrders.filter((o) => o.paymentStatus === 'Paid' && o.status !== 'Cancelled').length,
+      cancelledOrders: selectedMonthOrders.filter((o) => o.status === 'Cancelled').length,
+      amountSpent: Math.round(
+        selectedMonthOrders
+          .filter((o) => o.paymentStatus === 'Paid' && o.status !== 'Cancelled')
+          .reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+      ),
+      orders: selectedMonthOrders,
+    };
+
+    const yearlyStats = {
+      totalOrders: selectedYearOrders.length,
+      completedPaidOrders: selectedYearOrders.filter((o) => o.paymentStatus === 'Paid' && o.status !== 'Cancelled').length,
+      cancelledOrders: selectedYearOrders.filter((o) => o.status === 'Cancelled').length,
+      amountSpent: Math.round(
+        selectedYearOrders
+          .filter((o) => o.paymentStatus === 'Paid' && o.status !== 'Cancelled')
+          .reduce((s, o) => s + Number(o.totalAmount || 0), 0)
+      ),
+      monthlyChart: monthlyChart.map((b) => ({ ...b, amountSpent: Math.round(b.amountSpent) })),
+    };
+
+    const yearWiseHistory = Array.from(yearWiseMap.values())
+      .map((y) => ({ ...y, amountSpent: Math.round(y.amountSpent) }))
+      .sort((a, b) => b.year - a.year);
+
+    const lastOrder = orders.length > 0 ? orders[0] : null;
+    const monthsSinceReg = Math.max(
+      1,
+      (Date.now() - new Date(customer.createdAt).getTime()) / (1000 * 60 * 60 * 24 * 30)
+    );
+    const ordersPerMonth = Number((allTotalOrders / monthsSinceReg).toFixed(2));
+    let avgDaysBetweenOrders = null;
+    if (orders.length >= 2) {
+      const spanDays =
+        (new Date(orders[0].createdAt).getTime() - new Date(orders[orders.length - 1].createdAt).getTime()) /
+        (1000 * 60 * 60 * 24);
+      avgDaysBetweenOrders = Number((spanDays / (orders.length - 1)).toFixed(1));
+    }
+
+    const topItems = Array.from(itemMap.values())
+      .sort((a, b) => b.qty - a.qty)
+      .slice(0, 6)
+      .map((it) => ({ ...it, spend: Math.round(it.spend) }));
+
+    res.json({
+      customer,
+      selectedYear,
+      selectedMonth,
+      overall: {
+        totalOrders: allTotalOrders,
+        completedPaidOrders: allPaidOrders,
+        cancelledOrders: allCancelledOrders,
+        totalAmountSpent: Math.round(allAmountSpent),
+        averageOrderValue: allPaidOrders > 0 ? Math.round(allAmountSpent / allPaidOrders) : 0,
+      },
+      monthlyStats,
+      yearlyStats,
+      yearWiseHistory,
+      lastOrder,
+      orderFrequency: {
+        ordersPerMonth,
+        avgDaysBetweenOrders,
+      },
+      topItems,
+      assignedCoupons,
+    });
   } catch (err) {
     next(err);
   }

@@ -12,11 +12,12 @@ const notificationSchema = new mongoose.Schema(
     message: { type: String, required: true },
     type: {
       type: String,
-      enum: ['order', 'reservation', 'menu', 'payment', 'announcement', 'system'],
+      enum: ['order', 'reservation', 'menu', 'payment', 'announcement', 'coupon', 'system'],
       default: 'system',
     },
     isRead: { type: Boolean, default: false },
     link: { type: String, default: '' },
+    metadata: { type: mongoose.Schema.Types.Mixed, default: {} },
   },
   { timestamps: true }
 );

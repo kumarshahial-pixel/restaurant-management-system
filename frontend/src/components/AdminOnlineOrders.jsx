@@ -189,6 +189,7 @@ export default function AdminOnlineOrders({
           const q = search.trim().toLowerCase();
           const match =
             o.orderNumber?.toLowerCase().includes(q) ||
+            o.user?.customerId?.toLowerCase().includes(q) ||
             o.customerName?.toLowerCase().includes(q) ||
             o.customerPhone?.toLowerCase().includes(q) ||
             o.customerEmail?.toLowerCase().includes(q);
@@ -605,8 +606,13 @@ export default function AdminOnlineOrders({
                 {/* Customer Info & Address */}
                 <div className="grid md:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 text-xs">
                   <div className="space-y-1">
-                    <div className="font-extrabold text-sm text-[#2D1B14] dark:text-white">
-                      Customer: {o.customerName}
+                    <div className="font-extrabold text-sm text-[#2D1B14] dark:text-white flex flex-wrap items-center gap-2">
+                      <span>Customer: {o.customerName}</span>
+                      {o.user?.customerId && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#2D1B14] text-[#FACC15] font-mono text-[10px] font-extrabold">
+                          {o.user.customerId}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 text-[#6B4F43] dark:text-zinc-300 font-semibold">
                       <Phone className="w-3.5 h-3.5 text-red-600" /> {o.customerPhone}
