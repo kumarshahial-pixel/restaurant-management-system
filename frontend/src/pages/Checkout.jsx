@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ShieldCheck,
   Tag,
@@ -21,6 +21,8 @@ import {
   Smartphone,
   ExternalLink,
   CheckCircle2,
+  ArrowLeft,
+  X,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useCart } from '../context/CartContext';
@@ -28,24 +30,39 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { resolveMediaUrl } from '../utils/dateTime';
 
+const DRAFT_KEY = 'chilli_checkout_draft';
+
+const readDraft = () => {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+};
+
 export default function Checkout() {
   const { cartItems, subtotal, clearCart, tableNumber } = useCart();
   const { user, fetchMe } = useAuth();
   const { addToast } = useSocket();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialDraft = readDraft();
 
-  const [orderType, setOrderType] = useState(tableNumber ? 'Table-QR' : 'Delivery');
-  const [tbl, setTbl] = useState(tableNumber || '');
-  const [customerName, setCustomerName] = useState(user?.name || '');
-  const [customerPhone, setCustomerPhone] = useState(user?.phone || '');
-  const [address, setAddress] = useState({
-    street: user?.address?.street || '',
-    city: user?.address?.city || 'Patna',
-    state: user?.address?.state || 'Bihar',
-    pincode: user?.address?.pincode || '801304',
-    lat: null,
-    lng: null,
-  });
+  const [orderType, setOrderType] = useState(initialDraft.orderType || (tableNumber ? 'Table-QR' : 'Delivery'));
+  const [tbl, setTbl] = useState(initialDraft.tbl || tableNumber || '');
+  const [customerName, setCustomerName] = useState(initialDraft.customerName || user?.name || '');
+  const [customerPhone, setCustomerPhone] = useState(initialDraft.customerPhone || user?.phone || '');
+  const [address, setAddress] = useState(
+    initialDraft.address || {
+      street: user?.address?.street || '',
+      city: user?.address?.city || 'Patna',
+      state: user?.address?.state || 'Bihar',
+      pincode: user?.address?.pincode || '801304',
+      lat: null,
+      lng: null,
+    }
+  );
   const [locating, setLocating] = useState(false);
   const [locationNote, setLocationNote] = useState('');
 
@@ -67,12 +84,15 @@ export default function Checkout() {
   });
   const [checkingDelivery, setCheckingDelivery] = useState(false);
 
-  const [couponCode, setCouponCode] = useState('');
-  const [couponDiscount, setCouponDiscount] = useState(0);
+  const [couponCode, setCouponCode] = useState(initialDraft.couponCode || '');
+  const [couponDiscount, setCouponDiscount] = useState(initialDraft.couponDiscount || 0);
+  const [appliedCouponInfo, setAppliedCouponInfo] = useState(initialDraft.appliedCouponInfo || null);
+  const [commonCoupons, setCommonCoupons] = useState([]);
   const [myPersonalCoupons, setMyPersonalCoupons] = useState([]);
-  const [redeemPoints, setRedeemPoints] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('UPI');
-  const [instructions, setInstructions] = useState('');
+  const [redeemPoints, setRedeemPoints] = useState(Boolean(initialDraft.redeemPoints));
+  const [paymentMethod, setPaymentMethod] = useState(initialDraft.paymentMethod || 'UPI');
+  const [instructions, setInstructions] = useState(initialDraft.instructions || '');
+  const [pendingOrderId, setPendingOrderId] = useState(initialDraft.pendingOrderId || '');
   const [settings, setSettings] = useState({ gstPercent: 0, deliveryCharge: 40, upiPayment: {} });
   const [paymentScreenshot, setPaymentScreenshot] = useState(null);
   const [screenshotPreview, setScreenshotPreview] = useState('');
@@ -103,6 +123,43 @@ export default function Checkout() {
   };
 
   useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({
+          orderType,
+          tbl,
+          customerName,
+          customerPhone,
+          address,
+          couponCode,
+          couponDiscount,
+          appliedCouponInfo,
+          redeemPoints,
+          paymentMethod,
+          instructions,
+          pendingOrderId,
+        })
+      );
+    } catch {
+      // ignore storage quota
+    }
+  }, [
+    orderType,
+    tbl,
+    customerName,
+    customerPhone,
+    address,
+    couponCode,
+    couponDiscount,
+    appliedCouponInfo,
+    redeemPoints,
+    paymentMethod,
+    instructions,
+    pendingOrderId,
+  ]);
+
+  useEffect(() => {
     if (!user) {
       navigate('/login');
       return;
@@ -114,6 +171,9 @@ export default function Checkout() {
         if (!qrOk) setPaymentMethod('COD');
       }
     }).catch(() => {});
+    api.get('/coupons/public').then(({ data }) => {
+      if (Array.isArray(data)) setCommonCoupons(data);
+    }).catch(() => {});
     api.get('/coupons/my').then(({ data }) => {
       if (Array.isArray(data)) {
         setMyPersonalCoupons(data.filter((c) => c.computedStatus === 'Active'));
@@ -121,6 +181,32 @@ export default function Checkout() {
     }).catch(() => {});
     loadCaptcha();
   }, [user, navigate]);
+
+  const stepParam = searchParams.get('step');
+  const urlOrderId = searchParams.get('orderId');
+
+  useEffect(() => {
+    if (stepParam !== 'payment') {
+      setActiveUpiSession(null);
+      return;
+    }
+    if (urlOrderId && (!activeUpiSession || activeUpiSession.order?._id !== urlOrderId)) {
+      api
+        .get(`/orders/${urlOrderId}/upi-details`)
+        .then(({ data }) => {
+          if (data?.order?.paymentStatus === 'Paid') {
+            clearCart();
+            sessionStorage.removeItem(DRAFT_KEY);
+            navigate(`/order-confirmation/${data.order._id}`, { replace: true });
+            return;
+          }
+          setActiveUpiSession({ order: data.order, upiPayment: data.upiPayment });
+        })
+        .catch(() => {
+          navigate('/checkout', { replace: true });
+        });
+    }
+  }, [stepParam, urlOrderId]);
 
   const checkDelivery = async () => {
     setCheckingDelivery(true);
@@ -255,8 +341,11 @@ export default function Checkout() {
       const { data } = await api.post(`/orders/${activeUpiSession.order._id}/upload-payment-proof`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
+      clearCart();
+      sessionStorage.removeItem(DRAFT_KEY);
+      setPendingOrderId('');
       addToast('Screenshot Uploaded', 'Payment status: Pending Verification. Redirecting...', 'success');
-      navigate(`/order-confirmation/${data.order._id}`);
+      navigate(`/order-confirmation/${data.order._id}`, { replace: true });
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to upload payment screenshot.');
     } finally {
@@ -280,11 +369,20 @@ export default function Checkout() {
       const { data } = await api.post('/coupons/validate', { code: codeToApply, subtotal });
       setCouponCode(data.coupon.code);
       setCouponDiscount(data.discount);
+      setAppliedCouponInfo(data.coupon);
       addToast('Coupon Applied!', `Saved ₹${data.discount} with ${data.coupon.code}`, 'success');
     } catch (err) {
       setCouponDiscount(0);
+      setAppliedCouponInfo(null);
       setError(err.response?.data?.message || 'Invalid coupon');
     }
+  };
+
+  const removeCoupon = () => {
+    setCouponCode('');
+    setCouponDiscount(0);
+    setAppliedCouponInfo(null);
+    setError('');
   };
 
   const handlePlaceOrder = async (e) => {
@@ -328,22 +426,34 @@ export default function Checkout() {
         customerPhone: cleanPhone,
         captchaId: captcha.captchaId,
         captchaInput: captchaInput.trim(),
+        ...(pendingOrderId ? { existingOrderId: pendingOrderId } : {}),
       });
 
-      if (paymentMethod === 'COD') {
+      if (data.alreadyPaid) {
         clearCart();
-        await fetchMe();
-        addToast('Order Confirmed!', `Order ${data.order.orderNumber} placed via COD.`, 'success');
-        navigate(`/order-confirmation/${data.order._id}`);
+        sessionStorage.removeItem(DRAFT_KEY);
+        setPendingOrderId('');
+        addToast('Payment Already Completed', `Order ${data.order.orderNumber} is already paid.`, 'success');
+        navigate(`/order-confirmation/${data.order._id}`, { replace: true });
         return;
       }
 
-      // UPI or Dynamic QR: order is saved with exact total & Pending Verification; show mobile UPI + Dynamic QR payment screen
-      clearCart();
-      await fetchMe();
+      if (paymentMethod === 'COD') {
+        clearCart();
+        sessionStorage.removeItem(DRAFT_KEY);
+        setPendingOrderId('');
+        await fetchMe();
+        addToast('Order Confirmed!', `Order ${data.order.orderNumber} placed via COD.`, 'success');
+        navigate(`/order-confirmation/${data.order._id}`, { replace: true });
+        return;
+      }
+
+      // UPI or QR: preserve cart & draft so customer can safely navigate Back to edit without losing data or duplicating orders
+      setPendingOrderId(data.order._id);
       setActiveUpiSession({ order: data.order, upiPayment: data.upiPayment });
+      navigate(`/checkout?step=payment&orderId=${data.order._id}`);
       addToast(
-        'Order Created — Complete UPI Payment',
+        data.updatedExisting ? 'Order Updated — Complete UPI Payment' : 'Order Ready — Complete UPI Payment',
         `Order ${data.order.orderNumber} • Payable: ₹${data.order.totalAmount}`,
         'info'
       );
@@ -355,7 +465,7 @@ export default function Checkout() {
     }
   };
 
-  if (activeUpiSession) {
+  if (stepParam === 'payment' && activeUpiSession) {
     const { order, upiPayment } = activeUpiSession;
     const upiApps = [
       { id: 'Google Pay', label: 'Google Pay (GPay)', color: 'bg-blue-600 hover:bg-blue-700', link: upiPayment?.appLinks?.gpay },
@@ -366,7 +476,20 @@ export default function Checkout() {
     ];
 
     return (
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-6">
+      <div className="max-w-4xl mx-auto px-3 sm:px-6 py-6 sm:py-10 space-y-4 sm:space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => navigate('/checkout')}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 text-xs sm:text-sm font-extrabold text-[#2D1B14] dark:text-white hover:border-red-600 shadow-xs"
+          >
+            <ArrowLeft className="w-4 h-4 text-red-600" /> Back to Checkout
+          </button>
+          <span className="text-[11px] text-[#6B4F43] dark:text-zinc-400 font-semibold">
+            Your cart &amp; address are saved if you go back
+          </span>
+        </div>
+
         <div className="rounded-3xl bg-white dark:bg-[#231510] border-2 border-[#FACC15]/60 shadow-2xl overflow-hidden">
           <div className="p-6 sm:p-8 bg-gradient-to-r from-[#2D1B14] via-[#7F1D1D] to-[#B91C1C] text-white flex flex-wrap items-center justify-between gap-4">
             <div>
@@ -426,10 +549,10 @@ export default function Checkout() {
                   <img
                     src={resolveMediaUrl(upiPayment.qrCodeUrl)}
                     alt="Official Restaurant UPI QR Code"
-                    className="w-48 h-48 object-contain rounded-xl"
+                    className="w-44 h-44 sm:w-52 sm:h-52 object-contain rounded-xl"
                   />
                 ) : (
-                  <div className="w-48 h-48 flex flex-col items-center justify-center text-xs text-red-600 font-bold p-4 border border-dashed border-red-300 rounded-xl">
+                  <div className="w-44 h-44 sm:w-52 sm:h-52 flex flex-col items-center justify-center text-xs text-red-600 font-bold p-4 border border-dashed border-red-300 rounded-xl">
                     <QrCode className="w-8 h-8 mb-2 opacity-50" />
                     UPI QR payment is currently unavailable.
                   </div>
@@ -451,8 +574,8 @@ export default function Checkout() {
               <div className="space-y-3 text-xs">
                 <div>
                   <span className="font-bold uppercase text-[#785C50] block">Restaurant UPI ID</span>
-                  <div className="mt-1 flex items-center gap-2">
-                    <code className="px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 font-extrabold text-sm text-red-600">
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <code className="px-3 py-1.5 rounded-lg bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 font-extrabold text-xs sm:text-sm text-red-600 break-all">
                       {upiPayment?.upiId}
                     </code>
                     <button
@@ -524,7 +647,12 @@ export default function Checkout() {
                 )}
                 <button
                   type="button"
-                  onClick={() => navigate(`/order-confirmation/${order._id}`)}
+                  onClick={() => {
+                    clearCart();
+                    sessionStorage.removeItem(DRAFT_KEY);
+                    setPendingOrderId('');
+                    navigate(`/order-confirmation/${order._id}`, { replace: true });
+                  }}
                   className={`px-6 py-3.5 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 ${
                     paymentScreenshot
                       ? 'bg-zinc-100 dark:bg-zinc-800 text-xs hover:bg-zinc-200 dark:hover:bg-zinc-700'
@@ -532,6 +660,13 @@ export default function Checkout() {
                   }`}
                 >
                   Continue Without Screenshot (Pending Verification)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/checkout')}
+                  className="px-5 py-3.5 rounded-xl border border-[#EAD8C8] dark:border-zinc-700 text-xs font-extrabold inline-flex items-center gap-1.5 hover:border-red-600"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back to Checkout
                 </button>
               </div>
             </form>
@@ -782,18 +917,23 @@ export default function Checkout() {
               </div>
             )}
 
-            {myPersonalCoupons.length > 0 && (
+            {commonCoupons.length > 0 && (
               <div className="space-y-2">
                 <p className="text-xs font-extrabold uppercase tracking-wider text-[#6B4F43] dark:text-amber-300">
-                  Your Personal Coupons
+                  Available Common Coupons
                 </p>
                 <div className="grid sm:grid-cols-2 gap-2.5">
-                  {myPersonalCoupons.map((c) => {
+                  {commonCoupons.map((c) => {
                     const eligible = subtotal >= (c.minOrderAmount || 0);
+                    const isApplied = couponDiscount > 0 && couponCode.toUpperCase() === c.code;
                     return (
                       <div
                         key={c._id}
-                        className="p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 flex items-center justify-between gap-2"
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                          isApplied
+                            ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500'
+                            : 'bg-[#FFF8F0] dark:bg-zinc-900 border-[#EAD8C8] dark:border-zinc-700'
+                        }`}
                       >
                         <div className="min-w-0">
                           <p className="font-extrabold text-xs text-red-600">{c.code}</p>
@@ -810,10 +950,14 @@ export default function Checkout() {
                         <button
                           type="button"
                           disabled={!eligible}
-                          onClick={() => applyCoupon(c.code)}
-                          className="px-3 py-1.5 rounded-lg bg-[#2D1B14] hover:bg-red-700 text-white text-[11px] font-bold disabled:opacity-40 shrink-0"
+                          onClick={() => (isApplied ? removeCoupon() : applyCoupon(c.code))}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 shrink-0 ${
+                            isApplied
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#2D1B14] hover:bg-red-700 text-white'
+                          }`}
                         >
-                          {eligible ? 'Apply' : `Min ₹${c.minOrderAmount}`}
+                          {isApplied ? 'Applied ✓' : eligible ? 'Apply' : `Min ₹${c.minOrderAmount}`}
                         </button>
                       </div>
                     );
@@ -822,20 +966,85 @@ export default function Checkout() {
               </div>
             )}
 
-            <div className="flex gap-2">
+            {myPersonalCoupons.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-[#6B4F43] dark:text-amber-300">
+                  Your Personal Coupons
+                </p>
+                <div className="grid sm:grid-cols-2 gap-2.5">
+                  {myPersonalCoupons.map((c) => {
+                    const eligible = subtotal >= (c.minOrderAmount || 0);
+                    const isApplied = couponDiscount > 0 && couponCode.toUpperCase() === c.code;
+                    return (
+                      <div
+                        key={c._id}
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                          isApplied
+                            ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-500'
+                            : 'bg-[#FFF8F0] dark:bg-zinc-900 border-[#FACC15]/60'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <p className="font-extrabold text-xs text-red-600">{c.code}</p>
+                          <p className="text-[11px] font-semibold text-[#2D1B14] dark:text-zinc-200 truncate">
+                            {c.discountType === 'percentage'
+                              ? `${c.discountValue}% OFF (max ₹${c.maxDiscount})`
+                              : `₹${c.discountValue} OFF`}{' '}
+                            • Min ₹{c.minOrderAmount}
+                          </p>
+                          <p className="text-[10px] text-[#6B4F43] dark:text-zinc-400">
+                            Exp: {new Date(c.validUntil).toLocaleDateString('en-IN')}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!eligible}
+                          onClick={() => (isApplied ? removeCoupon() : applyCoupon(c.code))}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold disabled:opacity-40 shrink-0 ${
+                            isApplied
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#2D1B14] hover:bg-red-700 text-white'
+                          }`}
+                        >
+                          {isApplied ? 'Applied ✓' : eligible ? 'Apply' : `Min ₹${c.minOrderAmount}`}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap sm:flex-nowrap gap-2">
               <input
                 value={couponCode}
-                onChange={(e) => setCouponCode(e.target.value)}
+                onChange={(e) => {
+                  setCouponCode(e.target.value);
+                  if (couponDiscount > 0) {
+                    setCouponDiscount(0);
+                    setAppliedCouponInfo(null);
+                  }
+                }}
                 placeholder="Enter promo code (e.g. CHILLI20)"
-                className="flex-1 px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm uppercase outline-none focus:border-red-600"
+                className="flex-1 min-w-0 px-4 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm uppercase outline-none focus:border-red-600"
               />
-              <button
-                type="button"
-                onClick={() => applyCoupon()}
-                className="px-5 py-3 rounded-xl bg-[#2D1B14] text-white text-xs font-extrabold hover:bg-red-700 transition-colors"
-              >
-                Apply
-              </button>
+              {couponDiscount > 0 ? (
+                <button
+                  type="button"
+                  onClick={removeCoupon}
+                  className="px-4 py-3 rounded-xl border border-red-300 text-red-600 text-xs font-extrabold inline-flex items-center gap-1 hover:bg-red-50"
+                >
+                  <X className="w-3.5 h-3.5" /> Remove
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => applyCoupon()}
+                  className="px-5 py-3 rounded-xl bg-[#2D1B14] text-white text-xs font-extrabold hover:bg-red-700 transition-colors"
+                >
+                  Apply
+                </button>
+              )}
             </div>
             {user?.loyaltyPoints > 0 && (
               <label className="flex items-center gap-2.5 text-sm cursor-pointer font-semibold">

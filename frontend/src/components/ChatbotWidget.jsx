@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { MessageCircle, X, Send } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
 
 const BOT_RESPONSES = [
   { match: /menu|today|food|dish/i, reply: "You can view Today's Published Menu at /todays-menu or browse all dishes on /menu!" },
@@ -13,6 +14,7 @@ const BOT_RESPONSES = [
 
 export default function ChatbotWidget() {
   const { user } = useAuth();
+  const { totalCount } = useCart();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState([
@@ -35,9 +37,9 @@ export default function ChatbotWidget() {
   };
 
   return (
-    <div className="fixed bottom-5 right-5 z-40">
+    <div className={`fixed right-4 sm:right-5 z-40 ${totalCount > 0 ? 'bottom-24 md:bottom-5' : 'bottom-5'}`}>
       {open ? (
-        <div className="w-80 sm:w-96 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden flex flex-col">
+        <div className="w-[calc(100vw-2rem)] max-w-sm bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden flex flex-col">
           <div className="bg-gradient-to-r from-red-600 to-orange-500 text-white px-4 py-3 flex items-center justify-between">
             <div>
               <p className="font-bold text-sm">Chilli Express Assistant</p>

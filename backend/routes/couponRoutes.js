@@ -16,6 +16,12 @@ const computeCouponStatus = (c) => {
   return 'Active';
 };
 
+const getUserUsageCount = (coupon, userId) => {
+  if (!Array.isArray(coupon.usedBy) || !userId) return 0;
+  const uid = userId.toString();
+  return coupon.usedBy.filter((u) => u.user && u.user.toString() === uid).length;
+};
+
 const generateUniquePersonalCode = async (customerName, discountValue) => {
   const base =
     (customerName || 'CHILLI')
@@ -39,6 +45,38 @@ const generateUniquePersonalCode = async (customerName, discountValue) => {
   return `CE${Date.now().toString().slice(-6)}`;
 };
 
+// CUSTOMER: Get all currently active Common (public) coupons eligible for this customer
+router.get('/public', protect, async (req, res, next) => {
+  try {
+    const now = new Date();
+    const coupons = await Coupon.find({
+      couponScope: { $ne: 'personal' },
+      isActive: true,
+      validUntil: { $gte: now },
+      $or: [{ validFrom: { $lte: now } }, { validFrom: null }, { validFrom: { $exists: false } }],
+    })
+      .select('code description discountType discountValue minOrderAmount maxDiscount validFrom validUntil usageLimit usedCount perUserLimit allowStacking usedBy')
+      .sort({ discountValue: -1, createdAt: -1 })
+      .lean();
+
+    const available = coupons
+      .filter((c) => {
+        if ((c.usedCount || 0) >= (c.usageLimit || 100)) return false;
+        const userUsed = getUserUsageCount(c, req.user._id);
+        const perUser = c.perUserLimit || 1;
+        return userUsed < perUser;
+      })
+      .map(({ usedBy, ...rest }) => ({
+        ...rest,
+        userUsedCount: getUserUsageCount({ usedBy }, req.user._id),
+      }));
+
+    res.json(available);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // CUSTOMER: Get ONLY my personal coupons (never leaks other customers' coupons)
 router.get('/my', protect, async (req, res, next) => {
   try {
@@ -50,10 +88,14 @@ router.get('/my', protect, async (req, res, next) => {
       .sort({ createdAt: -1 })
       .lean();
 
-    const enriched = coupons.map((c) => ({
-      ...c,
-      computedStatus: computeCouponStatus(c),
-    }));
+    const enriched = coupons.map((c) => {
+      const userUsedCount = getUserUsageCount(c, req.user._id);
+      return {
+        ...c,
+        userUsedCount,
+        computedStatus: computeCouponStatus(c),
+      };
+    });
 
     res.json(enriched);
   } catch (err) {
@@ -61,7 +103,7 @@ router.get('/my', protect, async (req, res, next) => {
   }
 });
 
-// CUSTOMER: Validate coupon (strict ownership check for personal coupons)
+// CUSTOMER: Validate common or personal coupon (strict ownership & per-user limit checks)
 router.post('/validate', protect, async (req, res, next) => {
   try {
     const { code, subtotal } = req.body;
@@ -70,33 +112,48 @@ router.post('/validate', protect, async (req, res, next) => {
       return res.status(400).json({ message: 'Please enter a coupon code.' });
     }
 
-    const coupon = await Coupon.findOne({ code: cleanCode, isActive: true });
-    if (!coupon) return res.status(404).json({ message: 'Invalid or inactive coupon code' });
+    const coupon = await Coupon.findOne({ code: cleanCode });
+    if (!coupon) return res.status(404).json({ message: 'Invalid coupon code.' });
 
+    // Strict ownership check BEFORE revealing anything about a personal coupon
     if (coupon.couponScope === 'personal' || coupon.assignedTo) {
       if (!coupon.assignedTo || coupon.assignedTo.toString() !== req.user._id.toString()) {
         return res.status(403).json({ message: 'This coupon is not valid for your account.' });
       }
     }
 
+    if (!coupon.isActive) {
+      return res.status(400).json({ message: 'This coupon is currently inactive.' });
+    }
+
     const now = new Date();
     if (coupon.validFrom && new Date(coupon.validFrom) > now) {
-      return res.status(400).json({ message: 'Coupon is not active yet' });
+      return res.status(400).json({ message: 'This coupon is not active yet.' });
     }
     if (new Date(coupon.validUntil) < now) {
-      return res.status(400).json({ message: 'Coupon has expired' });
+      return res.status(400).json({ message: 'This coupon has expired.' });
     }
-    if (coupon.usedCount >= coupon.usageLimit) {
-      return res.status(400).json({ message: 'Coupon usage limit reached' });
+    if ((coupon.usedCount || 0) >= (coupon.usageLimit || 1)) {
+      return res.status(400).json({ message: 'Coupon usage limit has been reached.' });
     }
-    if (Number(subtotal) < coupon.minOrderAmount) {
-      return res.status(400).json({ message: `Minimum order amount ₹${coupon.minOrderAmount} required` });
+
+    const perUser = coupon.perUserLimit || 1;
+    const userUsed = getUserUsageCount(coupon, req.user._id);
+    if (userUsed >= perUser) {
+      return res.status(400).json({
+        message: perUser === 1 ? 'You have already used this coupon.' : `You have reached the maximum ${perUser} uses for this coupon.`,
+      });
+    }
+
+    const orderSubtotal = Number(subtotal) || 0;
+    if (orderSubtotal < (coupon.minOrderAmount || 0)) {
+      return res.status(400).json({ message: `Minimum order amount ₹${coupon.minOrderAmount} required.` });
     }
 
     const discount =
       coupon.discountType === 'percentage'
-        ? Math.min((Number(subtotal) * coupon.discountValue) / 100, coupon.maxDiscount || 500)
-        : Math.min(coupon.discountValue, Number(subtotal));
+        ? Math.min((orderSubtotal * coupon.discountValue) / 100, coupon.maxDiscount || 500)
+        : Math.min(coupon.discountValue, orderSubtotal);
 
     res.json({
       coupon: {
@@ -109,8 +166,9 @@ router.post('/validate', protect, async (req, res, next) => {
         maxDiscount: coupon.maxDiscount,
         validFrom: coupon.validFrom,
         validUntil: coupon.validUntil,
-        couponScope: coupon.couponScope,
-        allowStacking: coupon.allowStacking,
+        couponScope: coupon.couponScope || 'public',
+        perUserLimit: perUser,
+        allowStacking: Boolean(coupon.allowStacking),
       },
       discount: Math.round(discount),
     });
@@ -123,8 +181,10 @@ router.post('/validate', protect, async (req, res, next) => {
 router.get('/', protect, authorize('admin'), async (req, res, next) => {
   try {
     const filter = {};
-    if (req.query.scope === 'personal' || req.query.scope === 'public') {
-      filter.couponScope = req.query.scope;
+    if (req.query.scope === 'personal') {
+      filter.couponScope = 'personal';
+    } else if (req.query.scope === 'public') {
+      filter.couponScope = { $ne: 'personal' };
     }
     if (req.query.customerId) {
       filter.assignedTo = req.query.customerId;
@@ -138,6 +198,7 @@ router.get('/', protect, authorize('admin'), async (req, res, next) => {
     res.json(
       coupons.map((c) => ({
         ...c,
+        couponScope: c.couponScope || 'public',
         computedStatus: computeCouponStatus(c),
       }))
     );
@@ -146,7 +207,7 @@ router.get('/', protect, authorize('admin'), async (req, res, next) => {
   }
 });
 
-// ADMIN: Create public or personalized customer coupon
+// ADMIN: Create common (public) or personalized customer coupon
 router.post('/', protect, authorize('admin'), async (req, res, next) => {
   try {
     const payload = { ...req.body };
@@ -185,6 +246,7 @@ router.post('/', protect, authorize('admin'), async (req, res, next) => {
         validFrom: payload.validFrom ? new Date(payload.validFrom) : new Date(),
         validUntil: new Date(payload.validUntil),
         usageLimit: Number(payload.usageLimit ?? 1),
+        perUserLimit: Number(payload.perUserLimit ?? payload.usageLimit ?? 1),
         isActive: payload.isActive !== undefined ? Boolean(payload.isActive) : true,
         couponScope: 'personal',
         assignedTo: customer._id,
@@ -230,9 +292,28 @@ router.post('/', protect, authorize('admin'), async (req, res, next) => {
       });
     }
 
-    // Public coupon creation
+    // Common (public) coupon creation
+    const cleanCode = String(payload.code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      return res.status(400).json({ message: 'Coupon code is required.' });
+    }
+    if (await Coupon.exists({ code: cleanCode })) {
+      return res.status(409).json({ message: `Coupon code "${cleanCode}" already exists.` });
+    }
+
     const coupon = await Coupon.create({
-      ...payload,
+      code: cleanCode,
+      description: payload.description || '',
+      discountType: payload.discountType || 'percentage',
+      discountValue: Number(payload.discountValue),
+      minOrderAmount: Number(payload.minOrderAmount ?? 0),
+      maxDiscount: Number(payload.maxDiscount ?? 500),
+      validFrom: payload.validFrom ? new Date(payload.validFrom) : new Date(),
+      validUntil: new Date(payload.validUntil),
+      usageLimit: Number(payload.usageLimit ?? 100),
+      perUserLimit: Number(payload.perUserLimit ?? 1),
+      isActive: payload.isActive !== undefined ? Boolean(payload.isActive) : true,
+      allowStacking: Boolean(payload.allowStacking),
       couponScope: 'public',
       createdBy: req.user._id,
     });
@@ -245,13 +326,29 @@ router.post('/', protect, authorize('admin'), async (req, res, next) => {
   }
 });
 
-// ADMIN: Update / toggle active status of coupon
+// ADMIN: Update / edit / toggle active status of common or personal coupon
 router.patch('/:id', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const allowed = ['isActive', 'validFrom', 'validUntil', 'usageLimit', 'minOrderAmount', 'maxDiscount', 'adminNote', 'description', 'allowStacking'];
+    const allowed = [
+      'code',
+      'discountType',
+      'discountValue',
+      'isActive',
+      'validFrom',
+      'validUntil',
+      'usageLimit',
+      'perUserLimit',
+      'minOrderAmount',
+      'maxDiscount',
+      'adminNote',
+      'description',
+      'allowStacking',
+    ];
     const updates = {};
     for (const key of allowed) {
-      if (req.body[key] !== undefined) updates[key] = req.body[key];
+      if (req.body[key] !== undefined) {
+        updates[key] = key === 'code' ? String(req.body[key]).trim().toUpperCase() : req.body[key];
+      }
     }
     const coupon = await Coupon.findByIdAndUpdate(req.params.id, updates, { new: true })
       .populate('assignedTo', 'name email phone customerId')

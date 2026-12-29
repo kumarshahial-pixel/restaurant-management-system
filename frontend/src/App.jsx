@@ -6,6 +6,7 @@ import { SocketProvider } from './context/SocketContext';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import ChatbotWidget from './components/ChatbotWidget';
+import MobileStickyCartBar from './components/MobileStickyCartBar';
 
 import Home from './pages/Home';
 import About from './pages/About';
@@ -74,7 +75,7 @@ export default function App() {
           <SocketProvider>
             <div className="min-h-screen flex flex-col bg-[#FFF8F0] dark:bg-[#1A110E] text-[#2D1B14] dark:text-[#FFF8F0] transition-colors duration-200">
               <Navbar />
-              <main className="flex-1">
+              <main className="flex-1 pb-20 md:pb-0">
                 <Routes>
                   {/* Guest-Only Auth Portals */}
                   <Route path="/login" element={<GuestOnlyRoute><CustomerLogin /></GuestOnlyRoute>} />
@@ -115,6 +116,7 @@ export default function App() {
                 </Routes>
               </main>
               <Footer />
+              <MobileStickyCartBar />
               <ChatbotWidget />
             </div>
           </SocketProvider>

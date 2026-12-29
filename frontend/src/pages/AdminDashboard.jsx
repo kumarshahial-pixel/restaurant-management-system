@@ -49,6 +49,7 @@ import AdminSalesReport from '../components/AdminSalesReport';
 import AdminManageFood from '../components/AdminManageFood';
 import AdminCustomerInsights from '../components/AdminCustomerInsights';
 import AdminPersonalCoupons from '../components/AdminPersonalCoupons';
+import AdminCommonCoupons from '../components/AdminCommonCoupons';
 import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -781,27 +782,7 @@ export default function AdminDashboard() {
             </div>
           )}
 
-          {tab === 'coupons' && (
-            <div className="space-y-4">
-              <form onSubmit={async (e) => { e.preventDefault(); await api.post('/coupons', newCoupon); setNewCoupon({ code: '', discountType: 'percentage', discountValue: 15, minOrderAmount: 299, validUntil: '2027-12-31' }); loadAll(); }} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-3">
-                <input required value={newCoupon.code} onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value.toUpperCase() })} placeholder="Code" className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs uppercase" />
-                <select value={newCoupon.discountType} onChange={(e) => setNewCoupon({ ...newCoupon, discountType: e.target.value })} className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs">
-                  <option value="percentage">%</option>
-                  <option value="flat">Flat ₹</option>
-                </select>
-                <input required type="number" value={newCoupon.discountValue} onChange={(e) => setNewCoupon({ ...newCoupon, discountValue: Number(e.target.value) })} className="w-24 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs" />
-                <button type="submit" className="px-4 py-2 rounded-xl btn-chilli text-xs font-bold">Create Coupon</button>
-              </form>
-              <div className="grid sm:grid-cols-2 gap-3">
-                {coupons.map((c) => (
-                  <div key={c._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex justify-between items-center">
-                    <span className="font-extrabold text-red-600">{c.code} ({c.discountValue}{c.discountType === 'percentage' ? '%' : '₹'})</span>
-                    <button onClick={async () => { await api.delete(`/coupons/${c._id}`); loadAll(); }} className="text-zinc-400 hover:text-red-600"><Trash2 className="w-4 h-4" /></button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {tab === 'coupons' && <AdminCommonCoupons />}
 
           {tab === 'reviews' && (
             <div className="space-y-3">

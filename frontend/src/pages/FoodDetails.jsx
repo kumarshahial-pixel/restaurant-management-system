@@ -82,8 +82,8 @@ export default function FoodDetails() {
         <ArrowLeft className="w-4 h-4" /> Back to Menu
       </button>
 
-      <div className="grid md:grid-cols-2 gap-10">
-        <img src={food.image} alt={food.name} className="w-full h-96 object-cover rounded-3xl shadow-xl" />
+      <div className="grid md:grid-cols-2 gap-6 sm:gap-10">
+        <img src={food.image} alt={food.name} className="w-full h-64 sm:h-96 object-cover rounded-3xl shadow-xl" />
 
         <div className="space-y-5">
           <div className="flex items-center gap-3 text-xs font-bold">

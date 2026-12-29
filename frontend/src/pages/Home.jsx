@@ -35,17 +35,17 @@ export default function Home() {
           <div className="absolute inset-0 bg-gradient-to-r from-[#2D1B14] via-[#7F1D1D]/85 to-transparent" />
         </div>
 
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-20 lg:py-28 grid lg:grid-cols-2 gap-12 items-center">
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 py-12 sm:py-20 lg:py-28 grid lg:grid-cols-2 gap-8 lg:gap-12 items-center">
           <motion.div
             initial={{ opacity: 0, y: 24 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6 }}
-            className="space-y-6"
+            className="space-y-5 sm:space-y-6"
           >
             <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#FACC15]/20 border border-[#FACC15]/50 text-[#FACC15] text-xs font-extrabold uppercase tracking-wider">
               <Flame className="w-4 h-4 text-[#FACC15]" /> Chilli Express • Daniyawan (Patna)
             </span>
-            <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight leading-tight">
+            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight leading-tight">
               Bold Spices. <br />
               <span className="text-transparent bg-clip-text bg-gradient-to-r from-[#FACC15] via-amber-300 to-red-400">
                 Unforgettable Dining.

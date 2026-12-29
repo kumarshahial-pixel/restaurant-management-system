@@ -525,7 +525,32 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       captchaId,
       captchaInput,
       utrNumber = '',
+      existingOrderId = '',
     } = req.body;
+
+    // If customer is returning/editing an existing unpaid order, check its status first
+    let existingOrder = null;
+    if (existingOrderId && /^[0-9a-fA-F]{24}$/.test(String(existingOrderId))) {
+      existingOrder = await Order.findById(existingOrderId);
+      if (existingOrder) {
+        if (existingOrder.user?.toString() !== req.user._id.toString()) {
+          return res.status(403).json({ message: 'Not authorized to modify this order.' });
+        }
+        if (existingOrder.paymentStatus === 'Paid') {
+          const upiPayment = ['QR', 'UPI'].includes(existingOrder.paymentMethod)
+            ? await buildUpiPaymentPayload({ order: existingOrder, settings })
+            : null;
+          return res.status(200).json({
+            order: existingOrder,
+            alreadyPaid: true,
+            ...(upiPayment ? { upiPayment } : {}),
+          });
+        }
+        if (existingOrder.status === 'Cancelled') {
+          existingOrder = null;
+        }
+      }
+    }
 
     // Validate CAPTCHA on backend
     if (!captchaId || !captchaInput || !String(captchaInput).trim()) {
@@ -634,6 +659,22 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       }
       if (coupon.usedCount >= coupon.usageLimit) {
         return res.status(400).json({ message: 'Coupon usage limit has been reached.' });
+      }
+      const perUser = coupon.perUserLimit || 1;
+      const existingOrderAlreadyUsedThis =
+        existingOrder && existingOrder.couponCode === coupon.code;
+      if (!existingOrderAlreadyUsedThis) {
+        const userUsedCount = Array.isArray(coupon.usedBy)
+          ? coupon.usedBy.filter((u) => u.user && u.user.toString() === req.user._id.toString()).length
+          : 0;
+        if (userUsedCount >= perUser) {
+          return res.status(400).json({
+            message:
+              perUser === 1
+                ? 'You have already used this coupon.'
+                : `You have reached the maximum ${perUser} uses for this coupon.`,
+          });
+        }
       }
       if (subtotal < coupon.minOrderAmount) {
         return res.status(400).json({ message: `Minimum order amount ₹${coupon.minOrderAmount} required for this coupon.` });
@@ -803,8 +844,49 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       });
     }
 
-    // Cash on Delivery or UPI/QR (Pending Verification): create Order immediately
-    const order = await Order.create(orderPayload);
+    // Cash on Delivery or UPI/QR (Pending Verification): update existing unpaid order or create new Order
+    let order;
+    if (existingOrder) {
+      const prevCoupon = existingOrder.couponCode || '';
+      const keptRef = existingOrder.upiPaymentRef || upiPaymentRef;
+      Object.assign(existingOrder, {
+        ...orderPayload,
+        orderNumber: existingOrder.orderNumber,
+        upiPaymentRef: isUpiFlow ? keptRef : '',
+      });
+      order = await existingOrder.save();
+
+      await Payment.findOneAndUpdate(
+        { order: order._id },
+        {
+          amount: totalAmount,
+          method: paymentMethod,
+          status: isUpiFlow ? 'Pending Verification' : 'Created',
+          ...(isUpiFlow ? { upiPaymentRef: keptRef, upiIdUsed } : {}),
+        },
+        { upsert: true }
+      );
+
+      if (appliedCouponDoc && prevCoupon !== appliedCoupon) {
+        await Coupon.findByIdAndUpdate(appliedCouponDoc._id, {
+          $inc: { usedCount: 1 },
+          $push: {
+            usedBy: {
+              user: req.user._id,
+              orderId: order._id,
+              orderNumber: order.orderNumber,
+              discountApplied: couponDiscountApplied,
+              usedAt: new Date(),
+            },
+          },
+        });
+      }
+
+      const upiPayment = isUpiFlow ? await buildUpiPaymentPayload({ order, settings }) : null;
+      return res.status(200).json({ order, updatedExisting: true, ...(upiPayment ? { upiPayment } : {}) });
+    }
+
+    order = await Order.create(orderPayload);
 
     await Payment.create({
       user: req.user._id,
@@ -832,9 +914,6 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
         : {}),
     });
 
-    if (appliedCoupon) {
-      await Coupon.updateOne({ code: appliedCoupon }, { $inc: { usedCount: 1 } });
-    }
     if (pointsUsed > 0) {
       user.loyaltyPoints -= pointsUsed;
       await LoyaltyPoints.create({ user: user._id, points: -pointsUsed, type: 'Redeemed', description: `Redeemed on ${orderNumber}`, order: order._id });

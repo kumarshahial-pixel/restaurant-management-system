@@ -11,6 +11,7 @@ const couponSchema = new mongoose.Schema(
     validFrom: { type: Date, default: Date.now },
     validUntil: { type: Date, required: true },
     usageLimit: { type: Number, default: 100 },
+    perUserLimit: { type: Number, default: 1, min: 1 },
     usedCount: { type: Number, default: 0 },
     isActive: { type: Boolean, default: true },
     couponScope: {
