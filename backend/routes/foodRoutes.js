@@ -92,6 +92,42 @@ router.get('/:id', protect, async (req, res, next) => {
   }
 });
 
+const parseNumericField = (val, fieldLabel) => {
+  if (val === undefined || val === null || val === '') return { empty: true, value: null };
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) {
+    return { error: `${fieldLabel} must be a valid non-negative number.` };
+  }
+  return { empty: false, value: num };
+};
+
+const parseVariantsInput = (rawVariants) => {
+  let list = rawVariants;
+  if (typeof list === 'string') {
+    try {
+      list = JSON.parse(list);
+    } catch {
+      return { error: 'Invalid variants format.' };
+    }
+  }
+  if (!Array.isArray(list)) return { variants: [] };
+  const cleaned = [];
+  for (const v of list) {
+    const name = String(v?.name || '').trim();
+    if (!name) return { error: 'Each variant must have a name.' };
+    const p = Number(v?.price);
+    if (v?.price === '' || v?.price === undefined || v?.price === null || !Number.isFinite(p) || p < 0) {
+      return { error: `Variant "${name}" must have a valid non-negative price.` };
+    }
+    cleaned.push({
+      name,
+      price: p,
+      isAvailable: v?.isAvailable !== undefined ? Boolean(v.isAvailable) : true,
+    });
+  }
+  return { variants: cleaned };
+};
+
 router.post(
   '/',
   protect,
@@ -105,6 +141,33 @@ router.post(
       }
       if (!data.image) {
         data.image = 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?auto=format&fit=crop&w=800&q=80';
+      }
+      if (data.variants !== undefined) {
+        const parsed = parseVariantsInput(data.variants);
+        if (parsed.error) return res.status(400).json({ message: parsed.error });
+        data.variants = parsed.variants;
+      }
+      const priceCheck = parseNumericField(data.price, 'Price');
+      if (priceCheck.error) return res.status(400).json({ message: priceCheck.error });
+      if (priceCheck.empty) {
+        if (Array.isArray(data.variants) && data.variants.length > 0) {
+          data.price = Math.min(...data.variants.map((v) => v.price));
+        } else {
+          return res.status(400).json({ message: 'Price is required.' });
+        }
+      } else {
+        data.price = priceCheck.value;
+      }
+      for (const optField of ['halfPrice', 'fullPrice', 'discountPrice']) {
+        if (data[optField] !== undefined) {
+          const chk = parseNumericField(data[optField], optField);
+          if (chk.error) return res.status(400).json({ message: chk.error });
+          if (chk.empty) {
+            data[optField] = optField === 'discountPrice' ? 0 : null;
+          } else {
+            data[optField] = chk.value;
+          }
+        }
       }
       if (typeof data.customizations === 'string') {
         try {
@@ -139,6 +202,35 @@ router.put(
       const data = { ...req.body };
       if (req.file) {
         data.image = await uploadImage(req.file.path);
+      }
+      if (data.variants !== undefined) {
+        const parsed = parseVariantsInput(data.variants);
+        if (parsed.error) return res.status(400).json({ message: parsed.error });
+        data.variants = parsed.variants;
+      }
+      if (data.price !== undefined) {
+        const priceCheck = parseNumericField(data.price, 'Price');
+        if (priceCheck.error) return res.status(400).json({ message: priceCheck.error });
+        if (priceCheck.empty) {
+          if (Array.isArray(data.variants) && data.variants.length > 0) {
+            data.price = Math.min(...data.variants.map((v) => v.price));
+          } else {
+            return res.status(400).json({ message: 'Price cannot be empty.' });
+          }
+        } else {
+          data.price = priceCheck.value;
+        }
+      }
+      for (const optField of ['halfPrice', 'fullPrice', 'discountPrice']) {
+        if (data[optField] !== undefined) {
+          const chk = parseNumericField(data[optField], optField);
+          if (chk.error) return res.status(400).json({ message: chk.error });
+          if (chk.empty) {
+            data[optField] = optField === 'discountPrice' ? 0 : null;
+          } else {
+            data[optField] = chk.value;
+          }
+        }
       }
       if (typeof data.customizations === 'string') {
         try {

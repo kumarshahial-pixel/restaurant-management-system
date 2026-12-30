@@ -117,7 +117,8 @@ export default function TableReservation() {
         specialRequests,
       });
       setConfirmed(data);
-      addToast('Table Confirmed!', `Booking ${data.bookingId} confirmed.`, 'success');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      addToast('Reservation Submitted!', `Booking ${data.bookingId} created.`, 'success');
     } catch (err) {
       setError(err.response?.data?.message || 'Booking failed');
     }
@@ -125,25 +126,78 @@ export default function TableReservation() {
 
   if (confirmed) {
     return (
-      <div className="max-w-xl mx-auto px-4 py-14 text-center space-y-5">
+      <div className="max-w-xl mx-auto px-4 py-10 sm:py-14 text-center space-y-5">
         <CheckCircle2 className="w-16 h-16 text-emerald-500 mx-auto" />
-        <h1 className="text-3xl font-extrabold">Reservation Confirmed!</h1>
-        <p className="text-sm text-zinc-500">Show this QR code at Chilli Express reception (Daniyawan, Patna).</p>
-        <div className="p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-3">
-          <p className="text-xl font-extrabold text-red-600">{confirmed.bookingId}</p>
-          <p className="text-base font-bold">
-            {confirmed.table?.tableNumber} • {confirmed.diningArea}
-          </p>
-          <p className="text-sm text-zinc-500">
-            {confirmed.date} | {confirmed.startTime} - {confirmed.endTime} ({confirmed.guests} Guests)
-          </p>
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-[#2D1B14] dark:text-white">
+          Table Reservation Submitted!
+        </h1>
+        <p className="text-sm text-[#6B4F43] dark:text-zinc-300">
+          Your booking details are below. You can track real-time approval in My Reservations.
+        </p>
+        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-[#231510] border-2 border-[#FACC15]/50 shadow-xl space-y-3 text-left">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EAD8C8] dark:border-zinc-800">
+            <div>
+              <span className="text-[11px] font-bold uppercase text-zinc-500 block">Reservation ID</span>
+              <span className="text-lg sm:text-xl font-mono font-extrabold text-red-600">{confirmed.bookingId}</span>
+            </div>
+            <span
+              className={`px-3 py-1 rounded-full text-xs font-extrabold ${
+                confirmed.status === 'Confirmed'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              Status: {confirmed.status || 'Pending'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs sm:text-sm">
+            <div>
+              <span className="text-[11px] font-bold text-zinc-500 block">Date</span>
+              <span className="font-extrabold">{confirmed.date}</span>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold text-zinc-500 block">Time Slot</span>
+              <span className="font-extrabold">
+                {confirmed.startTime} – {confirmed.endTime}
+              </span>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold text-zinc-500 block">Guests</span>
+              <span className="font-extrabold">{confirmed.guests} Guests</span>
+            </div>
+            <div>
+              <span className="text-[11px] font-bold text-zinc-500 block">Table &amp; Area</span>
+              <span className="font-extrabold">
+                Table {confirmed.table?.tableNumber || 'Assigned'} • {confirmed.diningArea}
+              </span>
+            </div>
+          </div>
           {confirmed.qrCodeDataUrl && (
-            <img src={confirmed.qrCodeDataUrl} alt="Booking QR" className="w-44 h-44 mx-auto rounded-xl border p-2 bg-white" />
+            <div className="pt-3 text-center">
+              <img
+                src={confirmed.qrCodeDataUrl}
+                alt="Booking QR"
+                className="w-40 h-40 mx-auto rounded-xl border p-2 bg-white"
+              />
+            </div>
           )}
         </div>
-        <button onClick={() => navigate('/my-bookings')} className="px-6 py-3 rounded-xl btn-chilli font-bold text-sm">
-          View My Bookings
-        </button>
+        <div className="flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => navigate('/my-bookings')}
+            className="px-6 py-3 rounded-xl btn-chilli font-extrabold text-sm"
+          >
+            View My Reservations
+          </button>
+          <button
+            type="button"
+            onClick={() => setConfirmed(null)}
+            className="px-6 py-3 rounded-xl border border-[#EAD8C8] dark:border-zinc-700 font-bold text-sm"
+          >
+            Book Another Table
+          </button>
+        </div>
       </div>
     );
   }

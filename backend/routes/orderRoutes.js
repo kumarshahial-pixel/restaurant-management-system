@@ -14,6 +14,12 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 const { upload, uploadImage } = require('../utils/upload');
 const { streamOrderInvoice, generateOrderInvoiceBuffer } = require('../utils/invoiceGenerator');
 const { sendDeliveryReceiptEmail } = require('../utils/emailService');
+const {
+  validateCouponForUser,
+  reserveCouponForOrder,
+  redeemReservedCouponForOrder,
+  releaseReservedCouponForOrder,
+} = require('../utils/couponHelper');
 
 const router = express.Router();
 
@@ -498,6 +504,85 @@ const buildUpiPaymentPayload = async ({ order, settings }) => {
 };
 
 // POST /api/orders - Place COD, QR/UPI, or initiate Razorpay order (with CAPTCHA validation)
+const finalizeConfirmedOrder = async ({ order, user, req, appliedCouponDoc, couponDiscountApplied }) => {
+  const claimed = await Order.findOneAndUpdate(
+    { _id: order._id, adminNotified: { $ne: true } },
+    { $set: { adminNotified: true, isDraft: false, confirmedAt: order.confirmedAt || new Date() } },
+    { new: true }
+  );
+  if (!claimed) {
+    return { alreadyNotified: true, order };
+  }
+
+  if (claimed.loyaltyPointsUsed > 0 && user) {
+    user.loyaltyPoints = Math.max(0, user.loyaltyPoints - claimed.loyaltyPointsUsed);
+    await LoyaltyPoints.create({
+      user: user._id,
+      points: -claimed.loyaltyPointsUsed,
+      type: 'Redeemed',
+      description: `Redeemed on ${claimed.orderNumber}`,
+      order: claimed._id,
+    });
+  }
+  if (user && claimed.loyaltyPointsEarned > 0) {
+    user.loyaltyPoints += claimed.loyaltyPointsEarned;
+    if (user.loyaltyPoints >= 1500) user.membershipTier = 'Platinum';
+    else if (user.loyaltyPoints >= 500) user.membershipTier = 'Gold';
+    await user.save();
+    await LoyaltyPoints.create({
+      user: user._id,
+      points: claimed.loyaltyPointsEarned,
+      type: 'Earned',
+      description: `Earned on ${claimed.orderNumber}`,
+      order: claimed._id,
+    });
+  }
+
+  for (const it of claimed.items || []) {
+    await Food.findByIdAndUpdate(it.food, { $inc: { orderCount: it.quantity } });
+  }
+
+  if (appliedCouponDoc) {
+    await reserveCouponForOrder({
+      coupon: appliedCouponDoc,
+      userId: claimed.user,
+      order: claimed,
+      discountApplied: couponDiscountApplied || claimed.couponDiscountAmount || 0,
+    });
+  } else if (claimed.couponCode && claimed.couponStatus !== 'Reserved' && claimed.couponStatus !== 'Redeemed') {
+    const couponDoc = claimed.couponId
+      ? await Coupon.findById(claimed.couponId)
+      : await Coupon.findOne({ code: claimed.couponCode.trim().toUpperCase() });
+    if (couponDoc) {
+      await reserveCouponForOrder({
+        coupon: couponDoc,
+        userId: claimed.user,
+        order: claimed,
+        discountApplied: claimed.couponDiscountAmount || 0,
+      });
+    }
+  }
+
+  const isUpiFlow = ['QR', 'UPI'].includes(claimed.paymentMethod);
+  await Notification.create({
+    targetRole: 'admin',
+    title: isUpiFlow ? `New ${claimed.paymentMethod} Order: ${claimed.orderNumber}` : `New COD Order ${claimed.orderNumber}`,
+    message: isUpiFlow
+      ? `${claimed.customerName} (${claimed.customerPhone}) confirmed a ₹${claimed.totalAmount} ${claimed.paymentMethod} order (${claimed.upiPaymentRef}). Pending Verification.`
+      : `${claimed.customerName} (${claimed.customerPhone}) placed a ₹${claimed.totalAmount} COD order.`,
+    type: isUpiFlow ? 'payment' : 'order',
+    link: '/admin',
+  });
+
+  const io = req.app.get('io');
+  if (io) {
+    io.to('role:admin').emit('order:new', claimed);
+    if (isUpiFlow) io.to('role:admin').emit('payment:new', claimed);
+  }
+
+  return { alreadyNotified: false, order: claimed };
+};
+
 router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, next) => {
   try {
     const parseJsonField = (val, fallback) => {
@@ -524,9 +609,25 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       customerPhone,
       captchaId,
       captchaInput,
-      utrNumber = '',
       existingOrderId = '',
+      idempotencyKey = '',
+      submitOrder,
     } = req.body;
+
+    const cleanIdempotencyKey = String(idempotencyKey || '').trim();
+    if (cleanIdempotencyKey) {
+      const dupOrder = await Order.findOne({ idempotencyKey: cleanIdempotencyKey, isDraft: false });
+      if (dupOrder) {
+        if (dupOrder.user?.toString() !== req.user._id.toString()) {
+          return res.status(403).json({ message: 'Unauthorized duplicate key.' });
+        }
+        const settings = (await RestaurantSettings.findOne()) || {};
+        const upiPayment = ['QR', 'UPI'].includes(dupOrder.paymentMethod)
+          ? await buildUpiPaymentPayload({ order: dupOrder, settings })
+          : null;
+        return res.status(200).json({ order: dupOrder, deduplicated: true, ...(upiPayment ? { upiPayment } : {}) });
+      }
+    }
 
     // If customer is returning/editing an existing unpaid order, check its status first
     let existingOrder = null;
@@ -606,22 +707,45 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       if (!foodDoc || !foodDoc.isAvailable || foodDoc.isOutOfStock) {
         return res.status(400).json({ message: `${item.name || 'Item'} is currently unavailable or out of stock` });
       }
-      const portion = item.portion || 'Regular';
+      const portion = item.variantName || item.portion || 'Regular';
       let basePrice = foodDoc.discountPrice > 0 ? foodDoc.discountPrice : foodDoc.price;
-      if (portion === 'Half' && foodDoc.halfPrice > 0) {
+      let resolvedVariantName = '';
+
+      if (Array.isArray(foodDoc.variants) && foodDoc.variants.length > 0) {
+        const matchedVariant = foodDoc.variants.find(
+          (v) => v.name && v.name.toLowerCase() === String(portion).trim().toLowerCase()
+        );
+        if (matchedVariant) {
+          if (matchedVariant.isAvailable === false) {
+            return res.status(400).json({ message: `${foodDoc.name} (${matchedVariant.name}) is currently unavailable.` });
+          }
+          basePrice = Number(matchedVariant.price);
+          resolvedVariantName = matchedVariant.name;
+        } else {
+          const avail = foodDoc.variants.filter((v) => v.isAvailable !== false);
+          if (avail.length === 1) {
+            basePrice = Number(avail[0].price);
+            resolvedVariantName = avail[0].name;
+          } else if (avail.length > 1) {
+            return res.status(400).json({ message: `Please select a valid variant for ${foodDoc.name}.` });
+          }
+        }
+      } else if (portion === 'Half' && foodDoc.halfPrice > 0) {
         basePrice = foodDoc.halfPrice;
       } else if (portion === 'Full' && foodDoc.fullPrice > 0) {
         basePrice = foodDoc.fullPrice;
       }
+
       const customExtra = (item.customizations || []).reduce((acc, c) => acc + (Number(c.extraPrice) || 0), 0);
       const unitPrice = basePrice + customExtra;
       subtotal += unitPrice * Number(item.quantity);
       verifiedItems.push({
         food: foodDoc._id,
-        name: portion !== 'Regular' ? `${foodDoc.name} (${portion})` : foodDoc.name,
+        name: portion !== 'Regular' ? `${foodDoc.name} (${resolvedVariantName || portion})` : foodDoc.name,
         image: foodDoc.image,
         price: unitPrice,
-        portion,
+        portion: resolvedVariantName || portion,
+        variantName: resolvedVariantName,
         quantity: Number(item.quantity),
         customizations: item.customizations || [],
         specialInstructions: item.specialInstructions || '',
@@ -641,54 +765,19 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
     let appliedCouponDoc = null;
     let couponDiscountApplied = 0;
     if (couponCode) {
-      const coupon = await Coupon.findOne({ code: couponCode.trim().toUpperCase(), isActive: true });
-      if (!coupon) {
-        return res.status(400).json({ message: 'Invalid or inactive coupon code.' });
+      const couponCheck = await validateCouponForUser({
+        code: couponCode,
+        userId: req.user._id,
+        subtotal,
+        excludeOrderId: existingOrder?._id || null,
+      });
+      if (!couponCheck.ok) {
+        return res.status(couponCheck.status).json({ message: couponCheck.message });
       }
-      if (coupon.couponScope === 'personal' || coupon.assignedTo) {
-        if (!coupon.assignedTo || coupon.assignedTo.toString() !== req.user._id.toString()) {
-          return res.status(403).json({ message: 'This coupon is not valid for your account.' });
-        }
-      }
-      const now = new Date();
-      if (coupon.validFrom && new Date(coupon.validFrom) > now) {
-        return res.status(400).json({ message: 'This coupon is not active yet.' });
-      }
-      if (new Date(coupon.validUntil) < now) {
-        return res.status(400).json({ message: 'This coupon has expired.' });
-      }
-      if (coupon.usedCount >= coupon.usageLimit) {
-        return res.status(400).json({ message: 'Coupon usage limit has been reached.' });
-      }
-      const perUser = coupon.perUserLimit || 1;
-      const existingOrderAlreadyUsedThis =
-        existingOrder && existingOrder.couponCode === coupon.code;
-      if (!existingOrderAlreadyUsedThis) {
-        const userUsedCount = Array.isArray(coupon.usedBy)
-          ? coupon.usedBy.filter((u) => u.user && u.user.toString() === req.user._id.toString()).length
-          : 0;
-        if (userUsedCount >= perUser) {
-          return res.status(400).json({
-            message:
-              perUser === 1
-                ? 'You have already used this coupon.'
-                : `You have reached the maximum ${perUser} uses for this coupon.`,
-          });
-        }
-      }
-      if (subtotal < coupon.minOrderAmount) {
-        return res.status(400).json({ message: `Minimum order amount ₹${coupon.minOrderAmount} required for this coupon.` });
-      }
-      if (coupon.discountType === 'percentage') {
-        couponDiscountApplied = Math.round(
-          Math.min((subtotal * coupon.discountValue) / 100, coupon.maxDiscount || 500)
-        );
-      } else {
-        couponDiscountApplied = Math.round(Math.min(coupon.discountValue, subtotal));
-      }
+      appliedCouponDoc = couponCheck.coupon;
+      couponDiscountApplied = couponCheck.discount;
       discountAmount += couponDiscountApplied;
-      appliedCoupon = coupon.code;
-      appliedCouponDoc = coupon;
+      appliedCoupon = appliedCouponDoc.code;
     }
 
     const user = await User.findById(req.user._id);
@@ -706,6 +795,7 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
     const orderNumber = `CE-ORD-${Date.now().toString().slice(-6)}`;
     const isOnline = paymentMethod === 'Razorpay';
     const isUpiFlow = paymentMethod === 'QR' || paymentMethod === 'UPI';
+    const isDraftSession = isUpiFlow && submitOrder !== true && submitOrder !== 'true';
 
     let upiPaymentRef = '';
     let upiIdUsed = '';
@@ -764,11 +854,14 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       bulkDiscountAmount: deliveryEval.bulkDiscount,
       discountAmount,
       couponCode: appliedCoupon,
+      couponId: appliedCouponDoc?._id || null,
+      couponStatus: appliedCoupon ? (isDraftSession ? 'None' : 'Reserved') : 'None',
+      couponDiscountAmount: couponDiscountApplied,
       loyaltyPointsUsed: pointsUsed,
       loyaltyPointsEarned: Math.floor(totalAmount / 20),
       totalAmount,
       paymentMethod,
-      paymentStatus: isOnline ? 'Paid' : isUpiFlow ? 'Pending Verification' : 'Pending',
+      paymentStatus: isOnline ? 'Paid' : isUpiFlow ? (isDraftSession ? 'Pending' : 'Pending Verification') : 'Pending',
       ...(isUpiFlow
         ? {
             upiPaymentRef,
@@ -783,26 +876,32 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
                   byName: req.user.name,
                   reason: screenshotUrl
                     ? 'Customer submitted UPI/QR payment screenshot for verification'
-                    : `UPI payment request initiated (${upiPaymentRef})`,
+                    : `UPI payment session initialized (${upiPaymentRef})`,
                 },
               ],
             },
           }
         : {}),
-      status: 'Order Placed',
+      status: isDraftSession ? 'Draft' : 'Order Placed',
+      isDraft: isDraftSession,
+      ...(cleanIdempotencyKey && !isDraftSession ? { idempotencyKey: cleanIdempotencyKey } : {}),
+      ...(isDraftSession ? {} : { confirmedAt: new Date() }),
+      adminNotified: false,
       specialInstructions,
-      statusHistory: [
-        {
-          status: 'Order Placed',
-          updatedBy: req.user._id,
-          updatedByName: req.user.name,
-          note: isOnline
-            ? 'Razorpay payment verified & order placed'
-            : isUpiFlow
-            ? `${paymentMethod} payment initiated (Pending Verification)`
-            : 'Cash on Delivery order placed',
-        },
-      ],
+      statusHistory: isDraftSession
+        ? []
+        : [
+            {
+              status: 'Order Placed',
+              updatedBy: req.user._id,
+              updatedByName: req.user.name,
+              note: isOnline
+                ? 'Razorpay payment verified & order placed'
+                : isUpiFlow
+                ? `${paymentMethod} order confirmed (Pending Verification)`
+                : 'Cash on Delivery order placed',
+            },
+          ],
     };
 
     if (isOnline) {
@@ -844,10 +943,9 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       });
     }
 
-    // Cash on Delivery or UPI/QR (Pending Verification): update existing unpaid order or create new Order
+    // Cash on Delivery or UPI/QR: update existing draft/unpaid order or create new Order
     let order;
     if (existingOrder) {
-      const prevCoupon = existingOrder.couponCode || '';
       const keptRef = existingOrder.upiPaymentRef || upiPaymentRef;
       Object.assign(existingOrder, {
         ...orderPayload,
@@ -861,29 +959,25 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
         {
           amount: totalAmount,
           method: paymentMethod,
-          status: isUpiFlow ? 'Pending Verification' : 'Created',
+          status: isDraftSession ? 'Created' : isUpiFlow ? 'Pending Verification' : 'Created',
           ...(isUpiFlow ? { upiPaymentRef: keptRef, upiIdUsed } : {}),
         },
         { upsert: true }
       );
 
-      if (appliedCouponDoc && prevCoupon !== appliedCoupon) {
-        await Coupon.findByIdAndUpdate(appliedCouponDoc._id, {
-          $inc: { usedCount: 1 },
-          $push: {
-            usedBy: {
-              user: req.user._id,
-              orderId: order._id,
-              orderNumber: order.orderNumber,
-              discountApplied: couponDiscountApplied,
-              usedAt: new Date(),
-            },
-          },
+      // If switching from Draft to COD (explicit submit), finalize and notify Admin once
+      if (!isDraftSession && !order.adminNotified) {
+        await finalizeConfirmedOrder({
+          order,
+          user,
+          req,
+          appliedCouponDoc,
+          couponDiscountApplied,
         });
       }
 
       const upiPayment = isUpiFlow ? await buildUpiPaymentPayload({ order, settings }) : null;
-      return res.status(200).json({ order, updatedExisting: true, ...(upiPayment ? { upiPayment } : {}) });
+      return res.status(200).json({ order, updatedExisting: true, isDraft: isDraftSession, ...(upiPayment ? { upiPayment } : {}) });
     }
 
     order = await Order.create(orderPayload);
@@ -894,7 +988,7 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       paymentFor: 'Order',
       amount: totalAmount,
       method: paymentMethod,
-      status: isUpiFlow ? 'Pending Verification' : 'Created',
+      status: isDraftSession ? 'Created' : isUpiFlow ? 'Pending Verification' : 'Created',
       ...(isUpiFlow
         ? {
             upiPaymentRef,
@@ -907,61 +1001,133 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
                 adminName: req.user.name,
                 note: screenshotUrl
                   ? 'Customer submitted UPI payment screenshot'
-                  : `UPI payment initiated (${upiPaymentRef})`,
+                  : `UPI payment session initialized (${upiPaymentRef})`,
               },
             ],
           }
         : {}),
     });
 
-    if (pointsUsed > 0) {
-      user.loyaltyPoints -= pointsUsed;
-      await LoyaltyPoints.create({ user: user._id, points: -pointsUsed, type: 'Redeemed', description: `Redeemed on ${orderNumber}`, order: order._id });
-    }
-    const earned = order.loyaltyPointsEarned;
-    user.loyaltyPoints += earned;
-    if (user.loyaltyPoints >= 1500) user.membershipTier = 'Platinum';
-    else if (user.loyaltyPoints >= 500) user.membershipTier = 'Gold';
-    await user.save();
-    await LoyaltyPoints.create({ user: user._id, points: earned, type: 'Earned', description: `Earned on ${orderNumber}`, order: order._id });
-
-    for (const it of verifiedItems) {
-      await Food.findByIdAndUpdate(it.food, { $inc: { orderCount: it.quantity } });
+    if (isDraftSession) {
+      // Do NOT notify Admin or consume loyalty/coupons/food counts while in Draft payment preview
+      const upiPayment = await buildUpiPaymentPayload({ order, settings });
+      return res.status(201).json({ order, isDraft: true, upiPayment });
     }
 
-    if (appliedCouponDoc) {
-      await Coupon.findByIdAndUpdate(appliedCouponDoc._id, {
-        $inc: { usedCount: 1 },
-        $push: {
-          usedBy: {
-            user: req.user._id,
-            orderId: order._id,
-            orderNumber: order.orderNumber,
-            discountApplied: couponDiscountApplied,
-            usedAt: new Date(),
-          },
-        },
-      });
-    }
-
-    await Notification.create({
-      targetRole: 'admin',
-      title: isUpiFlow ? `New ${paymentMethod} Order: ${order.orderNumber}` : `New COD Order ${order.orderNumber}`,
-      message: isUpiFlow
-        ? `${order.customerName} placed a ₹${order.totalAmount} ${paymentMethod} order (${upiPaymentRef}). Pending Verification.`
-        : `${order.customerName} placed a ₹${order.totalAmount} COD order.`,
-      type: isUpiFlow ? 'payment' : 'order',
-      link: '/admin',
+    await finalizeConfirmedOrder({
+      order,
+      user,
+      req,
+      appliedCouponDoc,
+      couponDiscountApplied,
     });
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to('role:admin').emit('order:new', order);
-      if (isUpiFlow) io.to('role:admin').emit('payment:new', order);
+    const upiPayment = isUpiFlow ? await buildUpiPaymentPayload({ order, settings }) : null;
+    res.status(201).json({ order, isDraft: false, ...(upiPayment ? { upiPayment } : {}) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// POST /api/orders/:id/confirm - Explicit customer confirmation of a Draft UPI/QR order
+router.post('/:id/confirm', protect, upload.single('paymentScreenshot'), async (req, res, next) => {
+  try {
+    const cleanKey = String(req.body.idempotencyKey || '').trim();
+    if (cleanKey) {
+      const dup = await Order.findOne({ idempotencyKey: cleanKey, isDraft: false });
+      if (dup) {
+        if (dup.user?.toString() !== req.user._id.toString()) {
+          return res.status(403).json({ message: 'Unauthorized' });
+        }
+        return res.json({ order: dup, alreadyConfirmed: true, deduplicated: true });
+      }
     }
 
-    const upiPayment = isUpiFlow ? await buildUpiPaymentPayload({ order, settings }) : null;
-    res.status(201).json({ order, ...(upiPayment ? { upiPayment } : {}) });
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ message: 'Order not found' });
+    if (order.user?.toString() !== req.user._id.toString()) {
+      return res.status(403).json({ message: 'Not authorized to confirm this order' });
+    }
+    if (!order.isDraft) {
+      return res.json({ order, alreadyConfirmed: true });
+    }
+
+    // Re-validate coupon right before final confirmation if one was attached
+    let appliedCouponDoc = null;
+    if (order.couponCode) {
+      const couponCheck = await validateCouponForUser({
+        code: order.couponCode,
+        userId: req.user._id,
+        subtotal: order.subtotal,
+        excludeOrderId: order._id,
+      });
+      if (!couponCheck.ok) {
+        return res.status(couponCheck.status).json({ message: couponCheck.message });
+      }
+      appliedCouponDoc = couponCheck.coupon;
+    }
+
+    let screenshotUrl = order.paymentScreenshot || '';
+    if (req.file) {
+      screenshotUrl = await uploadImage(req.file.path, req.file.mimetype);
+    }
+    if (req.body.upiAppSelected) {
+      order.upiAppSelected = String(req.body.upiAppSelected).trim();
+    }
+
+    order.isDraft = false;
+    order.status = 'Order Placed';
+    order.confirmedAt = new Date();
+    if (cleanKey) order.idempotencyKey = cleanKey;
+    order.paymentStatus = 'Pending Verification';
+    if (screenshotUrl) {
+      order.paymentScreenshot = screenshotUrl;
+      order.paymentSubmittedAt = new Date();
+    }
+    order.paymentVerification = order.paymentVerification || { history: [] };
+    order.paymentVerification.status = 'Pending Verification';
+    order.paymentVerification.history.push({
+      action: screenshotUrl ? 'Confirmed With Screenshot' : 'Confirmed',
+      by: req.user._id,
+      byName: req.user.name,
+      reason: screenshotUrl
+        ? 'Customer confirmed UPI order with payment screenshot'
+        : 'Customer confirmed UPI order (Pending Verification)',
+    });
+    order.statusHistory.push({
+      status: 'Order Placed',
+      updatedBy: req.user._id,
+      updatedByName: req.user.name,
+      note: `${order.paymentMethod} order confirmed by customer (Pending Verification)`,
+    });
+    await order.save();
+
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        status: 'Pending Verification',
+        ...(screenshotUrl ? { screenshotUrl, submittedAt: new Date() } : {}),
+        $push: {
+          verificationHistory: {
+            action: 'Confirmed',
+            adminName: req.user.name,
+            note: 'Customer confirmed UPI order',
+          },
+        },
+      },
+      { upsert: true }
+    );
+
+    const user = await User.findById(req.user._id);
+    const { order: finalized } = await finalizeConfirmedOrder({
+      order,
+      user,
+      req,
+      appliedCouponDoc,
+      couponDiscountApplied: order.couponDiscountAmount || 0,
+    });
+
+    res.json({ order: finalized, confirmed: true });
   } catch (err) {
     next(err);
   }
@@ -1034,7 +1200,17 @@ router.post('/verify-payment', protect, async (req, res, next) => {
     await payment.save();
 
     if (order.couponCode) {
-      await Coupon.updateOne({ code: order.couponCode }, { $inc: { usedCount: 1 } });
+      const couponDoc = order.couponId
+        ? await Coupon.findById(order.couponId)
+        : await Coupon.findOne({ code: order.couponCode });
+      if (couponDoc) {
+        await reserveCouponForOrder({
+          coupon: couponDoc,
+          userId: order.user,
+          order,
+          discountApplied: order.couponDiscountAmount || order.discountAmount || 0,
+        });
+      }
     }
 
     const user = await User.findById(order.user);
@@ -1119,7 +1295,7 @@ router.post('/:id/payment-failed', protect, async (req, res, next) => {
 // GET /api/orders/my
 router.get('/my', protect, async (req, res, next) => {
   try {
-    const orders = await Order.find({ user: req.user._id }).sort({ createdAt: -1 });
+    const orders = await Order.find({ user: req.user._id, isDraft: { $ne: true } }).sort({ createdAt: -1 });
     res.json(orders);
   } catch (err) {
     next(err);
@@ -1180,6 +1356,10 @@ router.patch('/:id/cancel', protect, async (req, res, next) => {
     order.statusHistory.push({ status: 'Cancelled', note: reason });
     await order.save();
 
+    if (order.couponCode && order.couponStatus === 'Reserved') {
+      await releaseReservedCouponForOrder(order);
+    }
+
     await Notification.create({
       targetRole: 'admin',
       title: `Order ${order.orderNumber} Cancelled`,
@@ -1204,7 +1384,7 @@ router.patch('/:id/cancel', protect, async (req, res, next) => {
 router.get('/', protect, authorize('admin', 'kitchen', 'staff'), async (req, res, next) => {
   try {
     const { status, search, date } = req.query;
-    const filter = {};
+    const filter = { isDraft: { $ne: true } };
     if (status && status !== 'All') filter.status = status;
     if (search && search.trim()) {
       const q = search.trim();
@@ -1477,6 +1657,15 @@ router.patch('/:id/status', protect, authorize('admin', 'kitchen', 'staff'), asy
       note: rejectionReason || note || `Updated by ${req.user.name}`,
     });
     await order.save();
+
+    // Coupon lifecycle: redeem on acceptance/confirmation, release on cancellation before acceptance
+    if (order.couponCode && order.couponStatus === 'Reserved') {
+      if (['Confirmed', 'Preparing', 'Ready for Pickup', 'Out for Delivery', 'Delivered', 'Completed'].includes(status)) {
+        await redeemReservedCouponForOrder(order);
+      } else if (status === 'Cancelled') {
+        await releaseReservedCouponForOrder(order);
+      }
+    }
 
     if (status === 'Delivered') {
       await trySendDeliveryReceipt(order);

@@ -118,15 +118,33 @@ export default function AdminManageFood({ foods = [], categories = [], onRefresh
   const handleSaveQuickEdit = async (e) => {
     e.preventDefault();
     if (!quickEdit) return;
+    const priceStr = String(quickEdit.price ?? '').trim();
+    const priceNum = Number(priceStr);
+    if (priceStr === '' || !Number.isFinite(priceNum) || priceNum < 0) {
+      addToast('Validation Error', 'Please enter a valid non-negative price.', 'error');
+      return;
+    }
+    const cleanedVariants = [];
+    for (const v of quickEdit.variants || []) {
+      const vName = String(v.name || '').trim();
+      const vPriceStr = String(v.price ?? '').trim();
+      const vPriceNum = Number(vPriceStr);
+      if (!vName || vPriceStr === '' || !Number.isFinite(vPriceNum) || vPriceNum < 0) {
+        addToast('Validation Error', 'Each variant must have a name and valid non-negative price.', 'error');
+        return;
+      }
+      cleanedVariants.push({ name: vName, price: vPriceNum, isAvailable: v.isAvailable !== false });
+    }
     setSavingEdit(true);
     try {
       await api.put(`/foods/${quickEdit._id}`, {
         name: quickEdit.name,
         description: quickEdit.description,
-        price: Number(quickEdit.price),
+        price: priceNum,
         dietaryType: quickEdit.dietaryType,
         category: quickEdit.categoryId,
         isAvailable: quickEdit.isAvailable,
+        variants: cleanedVariants,
       });
       addToast('Saved', `${quickEdit.name} updated!`, 'success');
       setQuickEdit(null);
@@ -268,7 +286,11 @@ export default function AdminManageFood({ foods = [], categories = [], onRefresh
                     </span>
                   </div>
                   <p className="text-xs font-bold text-red-600 mt-0.5">
-                    {f.halfPrice > 0 ? `Half ₹${f.halfPrice} / Full ₹${f.fullPrice || f.price}` : `₹${f.price}`}
+                    {Array.isArray(f.variants) && f.variants.length > 0
+                      ? f.variants.map((v) => `${v.name} ₹${v.price}`).join(' • ')
+                      : f.halfPrice > 0
+                      ? `Half ₹${f.halfPrice} / Full ₹${f.fullPrice || f.price}`
+                      : `₹${f.price}`}
                     {f.category?.name ? ` • ${f.category.name}` : ''}
                   </p>
                   <p className="text-[11px] text-[#6B4F43] dark:text-zinc-400 line-clamp-1 mt-0.5">{f.description}</p>
@@ -308,10 +330,17 @@ export default function AdminManageFood({ foods = [], categories = [], onRefresh
                         _id: f._id,
                         name: f.name,
                         description: f.description || '',
-                        price: f.price,
+                        price: f.price !== undefined && f.price !== null ? String(f.price) : '',
                         dietaryType: f.dietaryType,
                         categoryId: f.category?._id || f.category || '',
                         isAvailable: f.isAvailable ?? true,
+                        variants: Array.isArray(f.variants)
+                          ? f.variants.map((v) => ({
+                              name: v.name || '',
+                              price: v.price !== undefined && v.price !== null ? String(v.price) : '',
+                              isAvailable: v.isAvailable !== false,
+                            }))
+                          : [],
                       })
                     }
                     title="Quick Edit"
@@ -366,6 +395,7 @@ export default function AdminManageFood({ foods = [], categories = [], onRefresh
                   <input
                     required
                     type="number"
+                    step="any"
                     min={0}
                     value={quickEdit.price}
                     onChange={(e) => setQuickEdit({ ...quickEdit, price: e.target.value })}

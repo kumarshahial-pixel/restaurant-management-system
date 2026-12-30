@@ -10,6 +10,13 @@ const foodSchema = new mongoose.Schema(
     halfPrice: { type: Number, default: null, min: 0 },
     fullPrice: { type: Number, default: null, min: 0 },
     discountPrice: { type: Number, default: 0, min: 0 },
+    variants: [
+      {
+        name: { type: String, required: true, trim: true },
+        price: { type: Number, required: true, min: 0 },
+        isAvailable: { type: Boolean, default: true },
+      },
+    ],
     category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true },
     dietaryType: {
       type: String,

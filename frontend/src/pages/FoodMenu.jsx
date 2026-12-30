@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Search, Leaf, Flame, Sparkles } from 'lucide-react';
+import { Search, Leaf, Flame, Sparkles, Coffee } from 'lucide-react';
 import api from '../api/axios';
 import FoodCard from '../components/FoodCard';
 import SkeletonCard from '../components/SkeletonCard';
 
-const DIET_TABS = ['All', 'Veg', 'Non-Veg'];
+const DIET_TABS = ['All', 'Veg', 'Non-Veg', 'Other'];
 
 export default function FoodMenu() {
   const [foods, setFoods] = useState([]);
@@ -25,6 +25,7 @@ export default function FoodMenu() {
     if (category !== 'all') params.append('category', category);
     if (dietTab === 'Veg') params.append('dietaryType', 'VegOnly');
     if (dietTab === 'Non-Veg') params.append('dietaryType', 'Non-Veg');
+    if (dietTab === 'Other') params.append('dietaryType', 'Other');
 
     api
       .get(`/foods?${params.toString()}`)
@@ -35,6 +36,7 @@ export default function FoodMenu() {
 
   const vegFoods = foods.filter((f) => ['Pure Veg', 'Veg', 'Vegan'].includes(f.dietaryType));
   const nonVegFoods = foods.filter((f) => f.dietaryType === 'Non-Veg');
+  const otherFoods = foods.filter((f) => f.dietaryType === 'Other');
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 space-y-8">
@@ -82,6 +84,7 @@ export default function FoodMenu() {
             >
               {t === 'Veg' && <Leaf className="w-4 h-4" />}
               {t === 'Non-Veg' && <Flame className="w-4 h-4" />}
+              {t === 'Other' && <Coffee className="w-4 h-4" />}
               {t}
             </button>
           ))}
@@ -162,6 +165,26 @@ export default function FoodMenu() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                 {nonVegFoods.map((food) => (
+                  <FoodCard key={food._id} food={food} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {otherFoods.length > 0 && (
+            <section className="space-y-5">
+              <div className="flex items-center justify-between border-b-2 border-amber-500/30 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-lg bg-amber-500 text-[#2D1B14] flex items-center justify-center">
+                    <Coffee className="w-4 h-4" />
+                  </span>
+                  <h2 className="text-2xl font-extrabold text-[#2D1B14] dark:text-white">
+                    Other / Beverages &amp; Sides ({otherFoods.length})
+                  </h2>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {otherFoods.map((food) => (
                   <FoodCard key={food._id} food={food} />
                 ))}
               </div>

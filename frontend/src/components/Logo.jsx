@@ -1,13 +1,11 @@
 export default function Logo({ className = '', light = false }) {
   return (
-    <div className={`inline-flex items-center gap-2.5 ${className}`}>
+    <div className={`inline-flex items-center gap-1.5 sm:gap-2.5 ${className}`}>
       <svg
-        width="38"
-        height="38"
         viewBox="0 0 48 48"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        className="shrink-0"
+        className="w-8 h-8 sm:w-9 sm:h-9 shrink-0"
       >
         <rect width="48" height="48" rx="14" fill="url(#chilliGrad)" />
         <path
@@ -30,11 +28,11 @@ export default function Logo({ className = '', light = false }) {
           </linearGradient>
         </defs>
       </svg>
-      <div className="leading-tight">
-        <span className={`block text-lg font-extrabold tracking-tight ${light ? 'text-white' : 'text-zinc-900 dark:text-white'}`}>
+      <div className="leading-tight min-w-0">
+        <span className={`block text-sm sm:text-lg font-extrabold tracking-tight whitespace-nowrap ${light ? 'text-white' : 'text-zinc-900 dark:text-white'}`}>
           CHILLI <span className="text-red-600">EXPRESS</span>
         </span>
-        <span className={`block text-[10px] font-semibold uppercase tracking-[0.2em] ${light ? 'text-zinc-400' : 'text-zinc-500'}`}>
+        <span className={`block text-[8px] sm:text-[10px] font-semibold uppercase tracking-[0.12em] sm:tracking-[0.2em] whitespace-nowrap ${light ? 'text-zinc-400' : 'text-zinc-500'}`}>
           Fire & Fine Dining
         </span>
       </div>

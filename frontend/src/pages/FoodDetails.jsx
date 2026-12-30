@@ -16,6 +16,7 @@ export default function FoodDetails() {
   const [food, setFood] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [quantity, setQuantity] = useState(1);
+  const [selectedVariant, setSelectedVariant] = useState(null);
   const [selectedCustom, setSelectedCustom] = useState({});
   const [instructions, setInstructions] = useState('');
   const [rating, setRating] = useState(5);
@@ -24,6 +25,9 @@ export default function FoodDetails() {
   useEffect(() => {
     api.get(`/foods/${id}`).then(({ data }) => {
       setFood(data);
+      const availVars = Array.isArray(data.variants) ? data.variants.filter((v) => v.isAvailable !== false) : [];
+      if (availVars.length === 1) setSelectedVariant(availVars[0]);
+      else setSelectedVariant(null);
       const defaults = {};
       (data.customizations || []).forEach((c) => {
         if (c.options?.length > 0) defaults[c.name] = c.options[0];
@@ -35,7 +39,15 @@ export default function FoodDetails() {
 
   if (!food) return <div className="py-20 text-center text-zinc-500">Loading dish details...</div>;
 
-  const basePrice = food.discountPrice > 0 ? food.discountPrice : food.price;
+  const availableVariants = Array.isArray(food.variants) ? food.variants.filter((v) => v.isAvailable !== false) : [];
+  const hasVariants = availableVariants.length > 0;
+  const basePrice = selectedVariant
+    ? Number(selectedVariant.price)
+    : hasVariants
+    ? Math.min(...availableVariants.map((v) => Number(v.price) || 0))
+    : food.discountPrice > 0
+    ? food.discountPrice
+    : food.price;
   const customArr = Object.entries(selectedCustom).map(([name, opt]) => ({
     name,
     option: opt.label,
@@ -44,6 +56,11 @@ export default function FoodDetails() {
   const unitTotal = basePrice + customArr.reduce((s, c) => s + c.extraPrice, 0);
 
   const handleAdd = () => {
+    if (hasVariants && availableVariants.length > 1 && !selectedVariant) {
+      addToast('Select Variant', 'Please select a size/variant before adding to cart.', 'info');
+      return;
+    }
+    const chosenPortion = selectedVariant ? selectedVariant.name : 'Regular';
     if (!user) {
       localStorage.setItem(
         'chilli_pending_action',
@@ -53,6 +70,8 @@ export default function FoodDetails() {
           quantity,
           customizations: customArr,
           specialInstructions: instructions,
+          portion: chosenPortion,
+          selectedVariant,
           returnTo: `/food/${food._id}`,
         })
       );
@@ -60,8 +79,8 @@ export default function FoodDetails() {
       navigate('/login');
       return;
     }
-    addToCart(food, quantity, customArr, instructions);
-    addToast('Added to Cart', `${quantity}x ${food.name} added!`, 'success');
+    addToCart(food, quantity, customArr, instructions, chosenPortion, selectedVariant);
+    addToast('Added to Cart', `${quantity}x ${food.name}${chosenPortion !== 'Regular' ? ` (${chosenPortion})` : ''} added!`, 'success');
   };
 
   const submitReview = async (e) => {
@@ -106,9 +125,33 @@ export default function FoodDetails() {
           )}
 
           <div className="text-2xl font-extrabold text-red-600">
-            ₹{unitTotal}
-            {food.discountPrice > 0 && <span className="ml-2 text-base line-through text-zinc-400">₹{food.price}</span>}
+            {hasVariants && !selectedVariant ? `From ₹${unitTotal}` : `₹${unitTotal}`}
+            {!hasVariants && food.discountPrice > 0 && <span className="ml-2 text-base line-through text-zinc-400">₹{food.price}</span>}
           </div>
+
+          {hasVariants && (
+            <div className="space-y-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-zinc-500">
+                Select Size / Variant *
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {availableVariants.map((v) => (
+                  <button
+                    key={v.name}
+                    type="button"
+                    onClick={() => setSelectedVariant(v)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold border-2 ${
+                      selectedVariant?.name === v.name
+                        ? 'border-red-600 bg-red-600/10 text-red-600'
+                        : 'border-zinc-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    {v.name} • ₹{v.price}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {(food.customizations || []).map((group) => (
             <div key={group.name} className="space-y-2">

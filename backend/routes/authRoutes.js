@@ -225,6 +225,12 @@ router.post('/login', async (req, res, next) => {
     if (!user.isActive) {
       return res.status(403).json({ message: 'Account is deactivated. Contact Admin.' });
     }
+    if (user.isBlocked) {
+      return res.status(403).json({
+        message: `Your account is blocked (${user.blockReason || 'Suspended by Admin'}). Please contact Chilli Express support for assistance.`,
+        isBlocked: true,
+      });
+    }
     if (expectedRole && user.role !== expectedRole) {
       return res.status(403).json({
         message: `Access denied. This portal is restricted to ${expectedRole.toUpperCase()} accounts.`,

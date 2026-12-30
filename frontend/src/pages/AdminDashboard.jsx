@@ -50,6 +50,11 @@ import AdminManageFood from '../components/AdminManageFood';
 import AdminCustomerInsights from '../components/AdminCustomerInsights';
 import AdminPersonalCoupons from '../components/AdminPersonalCoupons';
 import AdminCommonCoupons from '../components/AdminCommonCoupons';
+import AdminAllOrders from '../components/AdminAllOrders';
+import AdminReservations from '../components/AdminReservations';
+import AdminStaffManagement from '../components/AdminStaffManagement';
+import AdminBlockedCustomers from '../components/AdminBlockedCustomers';
+import AdminPaymentManagement from '../components/AdminPaymentManagement';
 import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -70,10 +75,11 @@ const SIDEBAR_ITEMS = [
   { id: 'indoor-tables', label: 'Indoor Tables', icon: Armchair },
   { id: 'outdoor-tables', label: 'Outdoor Tables', icon: Trees },
   { id: 'private-cabins', label: 'Private Cabins', icon: Lock },
-  { id: 'orders', label: 'All Orders (Quick)', icon: ShoppingBag },
+  { id: 'orders', label: 'All Orders', icon: ShoppingBag },
   { id: 'payments', label: 'Payment Management', icon: CreditCard },
   { id: 'support-tickets', label: 'Support Tickets', icon: Headphones },
   { id: 'customers', label: 'Customer Insights', icon: Users },
+  { id: 'blocked-customers', label: 'Blocked Customers', icon: Lock },
   { id: 'personal-coupons', label: 'Personalized Coupons', icon: Gift },
   { id: 'coupons', label: 'Public Coupons', icon: Tag },
   { id: 'reviews', label: 'Reviews', icon: MessageSquare },
@@ -377,7 +383,7 @@ export default function AdminDashboard() {
   };
 
   return (
-    <div className="min-h-screen flex bg-[#FFF7ED] dark:bg-[#1A110E]">
+    <div className="admin-theme-shell min-h-screen flex bg-[#FFF7ED] dark:bg-[#1A110E]">
       {/* Mobile Drawer Backdrop */}
       {mobileMenuOpen && (
         <div
@@ -721,66 +727,14 @@ export default function AdminDashboard() {
           {tab === 'private-cabins' && renderTablesByArea('Private Cabin')}
 
           {tab === 'reservations' && (
-            <div className="space-y-3">
-              {reservations.map((r) => (
-                <div key={r._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex justify-between items-center">
-                  <div>
-                    <p className="font-bold text-sm">{r.bookingId} — {r.guestName}</p>
-                    <p className="text-xs text-zinc-500">{r.date} | {r.startTime}-{r.endTime} | {r.table?.tableNumber} ({r.diningArea})</p>
-                  </div>
-                  <select
-                    value={r.status}
-                    onChange={async (e) => { await api.patch(`/reservations/${r._id}/status`, { status: e.target.value }); loadAll(); }}
-                    className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-bold"
-                  >
-                    {['Pending', 'Confirmed', 'Seated', 'Completed', 'Cancelled'].map((s) => <option key={s}>{s}</option>)}
-                  </select>
-                </div>
-              ))}
-            </div>
+            <AdminReservations reservations={reservations} tables={tables} onRefresh={loadAll} />
           )}
 
-          {tab === 'orders' && (
-            <div className="space-y-3">
-              {orders.map((o) => (
-                <div key={o._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-wrap justify-between items-center gap-3">
-                  <div>
-                    <p className="font-extrabold text-red-600">{o.orderNumber} • ₹{o.totalAmount} • <span className="text-xs font-bold text-zinc-600 dark:text-zinc-300">{o.orderType}</span></p>
-                    <p className="text-xs text-zinc-500">
-                      {o.user?.customerId ? <span className="font-mono font-bold text-[#2D1B14] dark:text-amber-300 mr-1.5">[{o.user.customerId}]</span> : null}
-                      {o.customerName} ({o.customerPhone}) • {o.paymentMethod} ({o.paymentStatus})
-                      {o.orderType === 'Delivery' && o.deliveryDistanceKm ? ` • ${o.deliveryDistanceKm} KM` : ''}
-                    </p>
-                  </div>
-                  <select
-                    value={o.status}
-                    onChange={async (e) => { await api.patch(`/orders/${o._id}/status`, { status: e.target.value }); loadAll(); }}
-                    className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-bold"
-                  >
-                    {['Pending', 'Confirmed', 'Preparing', 'Out for Delivery', 'Delivered', 'Cancelled'].map((s) => <option key={s}>{s}</option>)}
-                  </select>
-                </div>
-              ))}
-            </div>
-          )}
+          {tab === 'orders' && <AdminAllOrders orders={orders} onRefresh={loadAll} />}
 
-          {tab === 'payments' && (
-            <div className="space-y-3">
-              {payments.map((p) => (
-                <div key={p._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex justify-between items-center">
-                  <div>
-                    <p className="font-bold text-sm">₹{p.amount} • {p.method} ({p.status})</p>
-                    <p className="text-xs text-zinc-500">{p.user?.name} • {p.order?.orderNumber}</p>
-                  </div>
-                  {p.status === 'Verified' && (
-                    <button onClick={async () => { await api.post(`/admin/payments/${p._id}/refund`); loadAll(); }} className="px-3 py-1.5 rounded-lg bg-red-600/10 text-red-600 text-xs font-bold">
-                      Refund
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+          {tab === 'payments' && <AdminPaymentManagement payments={payments} onRefresh={loadAll} />}
+
+          {tab === 'blocked-customers' && <AdminBlockedCustomers />}
 
           {tab === 'coupons' && <AdminCommonCoupons />}
 
@@ -797,23 +751,7 @@ export default function AdminDashboard() {
 
           {tab === 'reports' && <AdminSalesReport />}
 
-          {tab === 'staff' && (
-            <div className="space-y-6">
-              <form onSubmit={async (e) => { e.preventDefault(); await api.post('/admin/staff', newStaff); setNewStaff({ name: '', email: '', phone: '', department: 'Service', role: 'staff' }); loadAll(); }} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 flex flex-wrap gap-3">
-                <input required value={newStaff.name} onChange={(e) => setNewStaff({ ...newStaff, name: e.target.value })} placeholder="Staff Name" className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs" />
-                <input required type="email" value={newStaff.email} onChange={(e) => setNewStaff({ ...newStaff, email: e.target.value })} placeholder="Email" className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs" />
-                <button type="submit" className="px-4 py-2 rounded-xl btn-chilli text-xs font-bold">Add Staff</button>
-              </form>
-              <div className="grid sm:grid-cols-2 gap-3">
-                {staff.map((s) => (
-                  <div key={s._id} className="p-4 rounded-2xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-xs">
-                    <p className="font-bold">{s.user?.name} ({s.employeeId})</p>
-                    <p className="text-zinc-500">{s.department} • {s.user?.email}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          {tab === 'staff' && <AdminStaffManagement />}
 
           {tab === 'settings' && (
             <form
@@ -826,8 +764,8 @@ export default function AdminDashboard() {
                 <div><label className="font-bold text-zinc-500">Contact Phone</label><input value={settings.contactPhone || ''} onChange={(e) => setSettings({ ...settings, contactPhone: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
                 <div><label className="font-bold text-zinc-500">Opening Time</label><input type="time" value={settings.openingTime || '11:00'} onChange={(e) => setSettings({ ...settings, openingTime: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
                 <div><label className="font-bold text-zinc-500">Closing Time</label><input type="time" value={settings.closingTime || '21:00'} onChange={(e) => setSettings({ ...settings, closingTime: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
-                <div><label className="font-bold text-zinc-500">Delivery Charge (₹)</label><input type="number" value={settings.deliveryCharge ?? 40} onChange={(e) => setSettings({ ...settings, deliveryCharge: Number(e.target.value) })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
-                <div><label className="font-bold text-zinc-500">10% Discount Threshold (₹)</label><input type="number" value={settings.bulkDiscountThreshold ?? 1500} onChange={(e) => setSettings({ ...settings, bulkDiscountThreshold: Number(e.target.value) })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
+                <div><label className="font-bold text-zinc-500">Delivery Charge (₹)</label><input type="number" step="any" min="0" value={settings.deliveryCharge ?? ''} onChange={(e) => setSettings({ ...settings, deliveryCharge: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
+                <div><label className="font-bold text-zinc-500">10% Discount Threshold (₹)</label><input type="number" step="any" min="0" value={settings.bulkDiscountThreshold ?? ''} onChange={(e) => setSettings({ ...settings, bulkDiscountThreshold: e.target.value })} className="w-full mt-1 px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800" /></div>
               </div>
               {Array.isArray(settings.deliverySlabs) && settings.deliverySlabs.length > 0 && (
                 <div className="space-y-2 pt-2">

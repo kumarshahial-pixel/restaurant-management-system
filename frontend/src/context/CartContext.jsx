@@ -21,16 +21,23 @@ export const CartProvider = ({ children }) => {
     else localStorage.removeItem('chilli_table');
   }, [tableNumber]);
 
-  const addToCart = (food, quantity = 1, customizations = [], specialInstructions = '', portion = 'Regular') => {
+  const addToCart = (food, quantity = 1, customizations = [], specialInstructions = '', portion = 'Regular', selectedVariant = null) => {
     let basePrice = food.discountPrice > 0 ? food.discountPrice : food.price;
-    if (portion === 'Half' && food.halfPrice > 0) {
+    let resolvedPortion = portion;
+    let variantName = '';
+
+    if (selectedVariant && selectedVariant.name) {
+      basePrice = Number(selectedVariant.price);
+      resolvedPortion = selectedVariant.name;
+      variantName = selectedVariant.name;
+    } else if (portion === 'Half' && food.halfPrice > 0) {
       basePrice = food.halfPrice;
     } else if (portion === 'Full' && food.fullPrice > 0) {
       basePrice = food.fullPrice;
     }
     const extra = customizations.reduce((s, c) => s + (c.extraPrice || 0), 0);
-    const unitPrice = basePrice + extra;
-    const key = `${food._id}-${portion}-${JSON.stringify(customizations)}`;
+    const unitPrice = Number(basePrice) + extra;
+    const key = `${food._id}-${resolvedPortion}-${JSON.stringify(customizations)}`;
 
     setCartItems((prev) => {
       const idx = prev.findIndex((i) => i.key === key);
@@ -45,10 +52,11 @@ export const CartProvider = ({ children }) => {
         {
           key,
           food: food._id,
-          name: portion !== 'Regular' ? `${food.name} (${portion})` : food.name,
+          name: resolvedPortion !== 'Regular' ? `${food.name} (${resolvedPortion})` : food.name,
           image: food.image,
           price: unitPrice,
-          portion,
+          portion: resolvedPortion,
+          variantName,
           dietaryType: food.dietaryType,
           quantity,
           customizations,

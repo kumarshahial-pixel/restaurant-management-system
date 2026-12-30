@@ -443,24 +443,24 @@ export default function AdminOnlineOrders({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-xs font-bold">
-              <ArrowUpDown className="w-3.5 h-3.5 text-red-600" />
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A110E] border border-[#4B3025] text-xs font-bold text-white">
+              <ArrowUpDown className="w-3.5 h-3.5 text-[#FACC15]" />
               <select
                 value={sortOrder}
                 onChange={(e) => setSortOrder(e.target.value)}
-                className="bg-transparent outline-none font-bold"
+                className="admin-select bg-[#1A110E] text-white outline-none font-bold py-0.5 rounded-lg"
               >
                 <option value="newest">Newest Orders First</option>
                 <option value="oldest">Oldest Orders First</option>
               </select>
             </div>
 
-            <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-xs font-bold">
-              <Calendar className="w-3.5 h-3.5 text-red-600" />
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#1A110E] border border-[#4B3025] text-xs font-bold text-white">
+              <Calendar className="w-3.5 h-3.5 text-[#FACC15]" />
               <select
                 value={datePreset}
                 onChange={(e) => setDatePreset(e.target.value)}
-                className="bg-transparent outline-none font-bold"
+                className="admin-select bg-[#1A110E] text-white outline-none font-bold py-0.5 rounded-lg"
               >
                 {DATE_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -474,22 +474,22 @@ export default function AdminOnlineOrders({
 
         {datePreset === 'custom' && (
           <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#F0E2D6] dark:border-zinc-800 text-xs">
-            <label className="font-bold flex items-center gap-2">
-              From:
+            <label className="font-bold flex items-center gap-2 text-[#2D1B14] dark:text-white">
+              Start Date:
               <input
                 type="date"
                 value={customStart}
                 onChange={(e) => setCustomStart(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 font-bold"
+                className="admin-date px-3 py-1.5 rounded-lg border font-bold"
               />
             </label>
-            <label className="font-bold flex items-center gap-2">
-              To:
+            <label className="font-bold flex items-center gap-2 text-[#2D1B14] dark:text-white">
+              End Date:
               <input
                 type="date"
                 value={customEnd}
                 onChange={(e) => setCustomEnd(e.target.value)}
-                className="px-3 py-1.5 rounded-lg bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 font-bold"
+                className="admin-date px-3 py-1.5 rounded-lg border font-bold"
               />
             </label>
             <button

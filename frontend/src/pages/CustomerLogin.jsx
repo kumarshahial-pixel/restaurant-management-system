@@ -7,10 +7,9 @@ import { useSocket } from '../context/SocketContext';
 import Logo from '../components/Logo';
 
 export default function CustomerLogin() {
-  const [identifier, setIdentifier] = useState(() => localStorage.getItem('chilli_remember') || '');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
-  const [remember, setRemember] = useState(Boolean(localStorage.getItem('chilli_remember')));
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -31,9 +30,8 @@ export default function CustomerLogin() {
     }
     setLoading(true);
     try {
+      localStorage.removeItem('chilli_remember');
       const user = await login(identifier.trim(), password);
-      if (remember) localStorage.setItem('chilli_remember', identifier.trim());
-      else localStorage.removeItem('chilli_remember');
 
       addToast('Welcome to Chilli Express!', `Signed in as ${user.name}`, 'success');
       if (user.role === 'admin') navigate('/admin');
@@ -121,16 +119,7 @@ export default function CustomerLogin() {
             </div>
           </div>
 
-          <div className="flex items-center justify-between text-sm pt-1">
-            <label className="flex items-center gap-2.5 cursor-pointer font-semibold text-[#4B362E] dark:text-zinc-300">
-              <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.target.checked)}
-                className="w-4 h-4 accent-red-600 rounded"
-              />
-              Remember me
-            </label>
+          <div className="flex items-center justify-end text-sm pt-1">
             <Link to="/forgot-password" className="font-bold text-red-600 hover:text-red-700 hover:underline">
               Forgot Password?
             </Link>

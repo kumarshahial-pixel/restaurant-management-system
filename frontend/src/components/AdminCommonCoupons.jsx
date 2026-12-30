@@ -276,7 +276,7 @@ export default function AdminCommonCoupons() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-extrabold text-base">Common Coupons List</h3>
           <div className="flex flex-wrap gap-1.5">
-            {['All', 'Active', 'Used', 'Expired', 'Deactivated'].map((st) => (
+            {['All', 'Active', 'Reserved', 'Used', 'Expired', 'Deactivated'].map((st) => (
               <button
                 key={st}
                 type="button"
@@ -301,6 +301,8 @@ export default function AdminCommonCoupons() {
               const badge =
                 c.computedStatus === 'Active'
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : c.computedStatus === 'Reserved'
+                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
                   : c.computedStatus === 'Used'
                   ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                   : c.computedStatus === 'Expired'
@@ -356,12 +358,32 @@ export default function AdminCommonCoupons() {
                     {c.discountType === 'percentage' ? `${c.discountValue}% OFF (max ₹${c.maxDiscount})` : `Flat ₹${c.discountValue} OFF`} • Min Order ₹{c.minOrderAmount}
                   </p>
                   <p className="text-zinc-500">
-                    Used: {c.usedCount}/{c.usageLimit} • Per Customer Limit: {c.perUserLimit || 1}×
+                    Redeemed: {c.usedCount}/{c.usageLimit}
+                    {(c.reservedCount || c.reservedBy?.length || 0) > 0 && (
+                      <span className="ml-1.5 text-purple-600 dark:text-purple-300 font-bold">
+                        • Reserved: {c.reservedCount ?? c.reservedBy.length}
+                      </span>
+                    )}{' '}
+                    • Per Customer: {c.perUserLimit || 1}×
                   </p>
                   <p className="text-[11px] text-zinc-500">
                     Valid: {formatISTDate(c.validFrom || c.createdAt)} → {formatISTDate(c.validUntil)}
                   </p>
                   {c.description && <p className="text-[11px] text-[#6B4F43] dark:text-zinc-300">{c.description}</p>}
+                  {((c.reservedBy && c.reservedBy.length > 0) || (c.usedBy && c.usedBy.length > 0)) && (
+                    <div className="pt-1.5 border-t border-[#EAD8C8] dark:border-zinc-800 space-y-1 text-[11px]">
+                      {c.reservedBy?.map((r, i) => (
+                        <div key={`res-${i}`} className="text-purple-700 dark:text-purple-300 font-semibold">
+                          Reserved: {r.orderNumber || 'Order'} ({r.user?.name || 'Customer'}) — ₹{r.discountApplied || 0}
+                        </div>
+                      ))}
+                      {c.usedBy?.slice(-3).map((u, i) => (
+                        <div key={`used-${i}`} className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                          Redeemed: {u.orderNumber || 'Order'} ({u.user?.name || 'Customer'}) — ₹{u.discountApplied || 0}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               );
             })}

@@ -101,6 +101,9 @@ export default function Checkout() {
   const [selectedUpiApp, setSelectedUpiApp] = useState('');
   const [upiLaunchNote, setUpiLaunchNote] = useState('');
   const [uploadingProof, setUploadingProof] = useState(false);
+  const [idempotencyKey, setIdempotencyKey] = useState(
+    () => `CE-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
 
   const [captcha, setCaptcha] = useState({ captchaId: '', svgDataUrl: '' });
   const [captchaInput, setCaptchaInput] = useState('');
@@ -326,28 +329,32 @@ export default function Checkout() {
     }
   };
 
-  const handleUploadProofForOrder = async (e) => {
-    e.preventDefault();
-    if (!activeUpiSession?.order?._id || !paymentScreenshot) {
-      setError('Please select a payment screenshot to upload.');
-      return;
-    }
+  const handleConfirmUpiOrder = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (uploadingProof || !activeUpiSession?.order?._id) return;
     setUploadingProof(true);
     setError('');
     try {
       const formData = new FormData();
-      formData.append('paymentScreenshot', paymentScreenshot);
+      formData.append('idempotencyKey', idempotencyKey);
       if (selectedUpiApp) formData.append('upiAppSelected', selectedUpiApp);
-      const { data } = await api.post(`/orders/${activeUpiSession.order._id}/upload-payment-proof`, formData, {
+      if (paymentScreenshot) formData.append('paymentScreenshot', paymentScreenshot);
+
+      const { data } = await api.post(`/orders/${activeUpiSession.order._id}/confirm`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' },
       });
       clearCart();
       sessionStorage.removeItem(DRAFT_KEY);
       setPendingOrderId('');
-      addToast('Screenshot Uploaded', 'Payment status: Pending Verification. Redirecting...', 'success');
+      await fetchMe();
+      addToast(
+        'Order Confirmed!',
+        `Order ${data.order.orderNumber} submitted. Payment status: Pending Verification.`,
+        'success'
+      );
       navigate(`/order-confirmation/${data.order._id}`, { replace: true });
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to upload payment screenshot.');
+      setError(err.response?.data?.message || 'Failed to confirm order.');
     } finally {
       setUploadingProof(false);
     }
@@ -413,6 +420,7 @@ export default function Checkout() {
 
     setLoading(true);
     try {
+      const isCod = paymentMethod === 'COD';
       const { data } = await api.post('/orders', {
         items: cartItems,
         orderType,
@@ -426,6 +434,8 @@ export default function Checkout() {
         customerPhone: cleanPhone,
         captchaId: captcha.captchaId,
         captchaInput: captchaInput.trim(),
+        submitOrder: isCod,
+        ...(isCod ? { idempotencyKey } : {}),
         ...(pendingOrderId ? { existingOrderId: pendingOrderId } : {}),
       });
 
@@ -438,7 +448,7 @@ export default function Checkout() {
         return;
       }
 
-      if (paymentMethod === 'COD') {
+      if (isCod) {
         clearCart();
         sessionStorage.removeItem(DRAFT_KEY);
         setPendingOrderId('');
@@ -448,13 +458,13 @@ export default function Checkout() {
         return;
       }
 
-      // UPI or QR: preserve cart & draft so customer can safely navigate Back to edit without losing data or duplicating orders
+      // UPI or QR Draft: preserve cart & draft so customer can safely navigate Back to edit without notifying Admin
       setPendingOrderId(data.order._id);
       setActiveUpiSession({ order: data.order, upiPayment: data.upiPayment });
       navigate(`/checkout?step=payment&orderId=${data.order._id}`);
       addToast(
-        data.updatedExisting ? 'Order Updated — Complete UPI Payment' : 'Order Ready — Complete UPI Payment',
-        `Order ${data.order.orderNumber} • Payable: ₹${data.order.totalAmount}`,
+        'Review & Complete UPI Payment',
+        `Scan QR or pay ₹${data.order.totalAmount}, then click Confirm Order to submit.`,
         'info'
       );
     } catch (err) {
@@ -601,13 +611,35 @@ export default function Checkout() {
               </div>
             </div>
 
-            {/* Screenshot Proof Upload (Optional) */}
-            <form onSubmit={handleUploadProofForOrder} className="space-y-4 pt-2 border-t border-[#EAD8C8] dark:border-zinc-800">
+            {/* Screenshot Proof Upload (Optional) & Final Order Confirmation */}
+            <form onSubmit={handleConfirmUpiOrder} className="space-y-4 pt-2 border-t border-[#EAD8C8] dark:border-zinc-800">
+              <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 text-xs space-y-1.5">
+                <p className="font-extrabold text-sm text-[#2D1B14] dark:text-white">Final Order Summary</p>
+                <div className="flex justify-between">
+                  <span>Subtotal ({order.items?.length || 0} items)</span>
+                  <span className="font-bold">₹{order.subtotal}</span>
+                </div>
+                {order.discountAmount > 0 && (
+                  <div className="flex justify-between text-emerald-600 font-bold">
+                    <span>Discount</span>
+                    <span>-₹{order.discountAmount}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span>Delivery Charge</span>
+                  <span className="font-bold">{order.orderType !== 'Delivery' ? '₹0' : `₹${order.deliveryCharge}`}</span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-[#EAD8C8] dark:border-zinc-800 text-sm font-extrabold">
+                  <span>Total Payable</span>
+                  <span className="text-red-600">₹{order.totalAmount}</span>
+                </div>
+              </div>
+
               <h3 className="text-base font-extrabold flex items-center gap-2">
                 <CheckCircle2 className="w-5 h-5 text-emerald-600" /> Upload Payment Screenshot (Optional)
               </h3>
               <p className="text-xs text-[#6B4F43] dark:text-zinc-400">
-                Uploading a screenshot helps our team verify faster, or you can continue without a screenshot and our Admin will verify directly in the bank/UPI account.
+                Uploading a screenshot is optional. Your order will only be submitted to Chilli Express when you click <strong>Confirm Order / Place Order</strong> below.
               </p>
               <div className="flex flex-wrap items-center gap-4">
                 <label className="px-5 py-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-dashed border-red-400 text-xs font-extrabold flex items-center gap-2 cursor-pointer hover:bg-red-50 dark:hover:bg-zinc-800">
@@ -635,34 +667,17 @@ export default function Checkout() {
               </div>
 
               <div className="flex flex-wrap gap-3 pt-2">
-                {paymentScreenshot && (
-                  <button
-                    type="submit"
-                    disabled={uploadingProof}
-                    className="px-6 py-3.5 rounded-xl btn-chilli font-extrabold text-sm inline-flex items-center gap-2 disabled:opacity-50"
-                  >
-                    <Upload className="w-4 h-4" />
-                    {uploadingProof ? 'Uploading Proof...' : 'Submit Payment Screenshot'}
-                  </button>
-                )}
                 <button
-                  type="button"
-                  onClick={() => {
-                    clearCart();
-                    sessionStorage.removeItem(DRAFT_KEY);
-                    setPendingOrderId('');
-                    navigate(`/order-confirmation/${order._id}`, { replace: true });
-                  }}
-                  className={`px-6 py-3.5 rounded-xl text-sm font-extrabold inline-flex items-center gap-2 ${
-                    paymentScreenshot
-                      ? 'bg-zinc-100 dark:bg-zinc-800 text-xs hover:bg-zinc-200 dark:hover:bg-zinc-700'
-                      : 'btn-chilli'
-                  }`}
+                  type="submit"
+                  disabled={uploadingProof}
+                  className="px-7 py-4 rounded-xl btn-chilli font-extrabold text-sm sm:text-base inline-flex items-center gap-2 shadow-lg disabled:opacity-50"
                 >
-                  Continue Without Screenshot (Pending Verification)
+                  <ShieldCheck className="w-5 h-5" />
+                  {uploadingProof ? 'Confirming Order...' : `Confirm Order / Place Order • ₹${order.totalAmount}`}
                 </button>
                 <button
                   type="button"
+                  disabled={uploadingProof}
                   onClick={() => navigate('/checkout')}
                   className="px-5 py-3.5 rounded-xl border border-[#EAD8C8] dark:border-zinc-700 text-xs font-extrabold inline-flex items-center gap-1.5 hover:border-red-600"
                 >
@@ -1071,39 +1086,30 @@ export default function Checkout() {
                 UPI QR payment is currently unavailable. Please choose Cash on Delivery.
               </div>
             )}
-            <div className="grid sm:grid-cols-3 gap-3">
+            <div className="grid sm:grid-cols-2 gap-3.5">
               {(settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('UPI')}
-                  className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
-                    paymentMethod === 'UPI'
-                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
-                      : 'border-[#EAD8C8] dark:border-zinc-700'
+                  className={`p-4 rounded-2xl border-2 text-left flex items-start gap-3 transition-all ${
+                    paymentMethod === 'UPI' || paymentMethod === 'QR'
+                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-md ring-2 ring-red-600/20'
+                      : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-red-400'
                   }`}
                 >
-                  <Smartphone className="w-6 h-6 text-red-600 shrink-0" />
-                  <div>
-                    <p className="font-extrabold text-sm">UPI Payment</p>
-                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">GPay, PhonePe, Paytm, BHIM</p>
+                  <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+                    <QrCode className="w-5 h-5" />
                   </div>
-                </button>
-              )}
-
-              {(settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('QR')}
-                  className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
-                    paymentMethod === 'QR'
-                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
-                      : 'border-[#EAD8C8] dark:border-zinc-700'
-                  }`}
-                >
-                  <QrCode className="w-6 h-6 text-[#B91C1C] shrink-0" />
-                  <div>
-                    <p className="font-extrabold text-sm">UPI QR Payment</p>
-                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Scan Restaurant QR • ₹{grandTotal}</p>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="font-extrabold text-sm">UPI / QR Payment</p>
+                      <span className="px-2 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-[10px] font-extrabold">
+                        GPay / PhonePe / Paytm
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400 mt-1">
+                      Scan official Chilli Express QR or pay via UPI app • ₹{grandTotal}
+                    </p>
                   </div>
                 </button>
               )}
@@ -1111,19 +1117,32 @@ export default function Checkout() {
               <button
                 type="button"
                 onClick={() => setPaymentMethod('COD')}
-                className={`p-4 rounded-xl border-2 text-left flex items-center gap-3 transition-all ${
+                className={`p-4 rounded-2xl border-2 text-left flex items-start gap-3 transition-all ${
                   paymentMethod === 'COD'
-                    ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-sm'
-                    : 'border-[#EAD8C8] dark:border-zinc-700'
+                    ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/30 shadow-md ring-2 ring-emerald-600/20'
+                    : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-emerald-400'
                 }`}
               >
-                <Banknote className="w-6 h-6 text-emerald-600 shrink-0" />
-                <div>
-                  <p className="font-extrabold text-sm">Cash on Delivery</p>
-                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400">Pay on arrival / pickup</p>
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <Banknote className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="font-extrabold text-sm">Cash on Delivery (COD)</p>
+                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400 mt-1">
+                    Pay ₹{grandTotal} in cash when your order arrives or at pickup
+                  </p>
                 </div>
               </button>
             </div>
+
+            {paymentMethod === 'COD' && (
+              <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-300 dark:border-emerald-800 text-xs space-y-1">
+                <p className="font-extrabold text-emerald-800 dark:text-emerald-300">Cash on Delivery Instructions</p>
+                <p className="text-emerald-700 dark:text-emerald-200">
+                  Please keep exact change ready if possible. Payment status remains Pending until collected upon delivery.
+                </p>
+              </div>
+            )}
 
             {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
               <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 text-xs space-y-1.5">
@@ -1248,8 +1267,8 @@ export default function Checkout() {
               : deliveryBlocked
               ? 'Minimum Order Not Met'
               : paymentMethod === 'UPI' || paymentMethod === 'QR'
-              ? `Proceed to Pay ₹${grandTotal}`
-              : `Confirm Order • ₹${grandTotal}`}
+              ? `Continue to UPI Payment • ₹${grandTotal}`
+              : `Confirm Order / Place Order • ₹${grandTotal}`}
           </button>
         </div>
       </form>

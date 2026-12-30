@@ -12,13 +12,26 @@ export default function FoodCard({ food }) {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const hasHalfFull = Boolean(food.halfPrice > 0 && (food.fullPrice > 0 || food.price > 0));
+  const availableVariants = Array.isArray(food.variants)
+    ? food.variants.filter((v) => v.isAvailable !== false)
+    : [];
+  const hasVariants = availableVariants.length > 0;
+  const hasHalfFull = !hasVariants && Boolean(food.halfPrice > 0 && (food.fullPrice > 0 || food.price > 0));
+  const [selectedVariant, setSelectedVariant] = useState(
+    hasVariants && availableVariants.length === 1 ? availableVariants[0] : null
+  );
+  const [variantError, setVariantError] = useState(false);
   const [portion, setPortion] = useState(hasHalfFull ? 'Full' : 'Regular');
   const [qty, setQty] = useState(1);
 
   const isWishlisted = user?.wishlist?.some((w) => (w._id || w) === food._id);
   const fullPrice = food.fullPrice > 0 ? food.fullPrice : food.price;
-  const effectivePrice = hasHalfFull
+  const minVariantPrice = hasVariants ? Math.min(...availableVariants.map((v) => Number(v.price) || 0)) : 0;
+  const effectivePrice = hasVariants
+    ? selectedVariant
+      ? Number(selectedVariant.price)
+      : minVariantPrice
+    : hasHalfFull
     ? portion === 'Half'
       ? food.halfPrice
       : fullPrice
@@ -27,11 +40,22 @@ export default function FoodCard({ food }) {
     : food.price;
 
   const isVeg = food.dietaryType === 'Pure Veg' || food.dietaryType === 'Veg' || food.dietaryType === 'Vegan';
-  const dotColor = isVeg ? 'border-emerald-600 text-emerald-600' : 'border-red-600 text-red-600';
-  const unavailable = food.isOutOfStock || !food.isAvailable;
+  const isOther = food.dietaryType === 'Other';
+  const dotColor = isVeg
+    ? 'border-emerald-600 text-emerald-600'
+    : isOther
+    ? 'border-amber-500 text-amber-500'
+    : 'border-red-600 text-red-600';
+  const unavailable = food.isOutOfStock || !food.isAvailable || (Array.isArray(food.variants) && food.variants.length > 0 && availableVariants.length === 0);
 
   const handleAdd = () => {
     if (unavailable) return;
+    if (hasVariants && availableVariants.length > 1 && !selectedVariant) {
+      setVariantError(true);
+      addToast('Select Variant', `Please select a size/variant for ${food.name} first.`, 'info');
+      return;
+    }
+    const chosenPortion = selectedVariant ? selectedVariant.name : portion;
     if (!user) {
       localStorage.setItem(
         'chilli_pending_action',
@@ -41,7 +65,8 @@ export default function FoodCard({ food }) {
           quantity: qty,
           customizations: [],
           specialInstructions: '',
-          portion,
+          portion: chosenPortion,
+          selectedVariant,
           returnTo: location.pathname,
         })
       );
@@ -49,12 +74,13 @@ export default function FoodCard({ food }) {
       navigate('/login');
       return;
     }
-    addToCart(food, qty, [], '', portion);
+    addToCart(food, qty, [], '', chosenPortion, selectedVariant);
     addToast(
       'Added to Cart',
-      `${qty}× ${food.name}${portion !== 'Regular' ? ` (${portion})` : ''} added.`,
+      `${qty}× ${food.name}${chosenPortion !== 'Regular' ? ` (${chosenPortion})` : ''} added.`,
       'success'
     );
+    setVariantError(false);
     setQty(1);
   };
 
@@ -104,7 +130,7 @@ export default function FoodCard({ food }) {
             <span className={`w-3.5 h-3.5 border-2 rounded-xs flex items-center justify-center ${dotColor}`}>
               <span className="w-1.5 h-1.5 rounded-full bg-current" />
             </span>
-            {isVeg ? 'Veg' : 'Non-Veg'}
+            {isVeg ? 'Veg' : isOther ? 'Other' : 'Non-Veg'}
           </span>
 
           {food.isBestseller && (
@@ -136,6 +162,40 @@ export default function FoodCard({ food }) {
           <p className="text-sm text-[#6B4F43] dark:text-zinc-400 line-clamp-2 mt-1">{food.description}</p>
         </div>
 
+        {hasVariants && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center justify-between text-[11px] font-bold">
+              <span className={variantError && !selectedVariant ? 'text-red-600 animate-pulse' : 'text-[#6B4F43] dark:text-zinc-400'}>
+                {availableVariants.length > 1 && !selectedVariant ? 'Select Variant *' : 'Variant'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {availableVariants.map((v) => {
+                const active = selectedVariant?.name === v.name;
+                return (
+                  <button
+                    key={v.name}
+                    type="button"
+                    onClick={() => {
+                      setSelectedVariant(v);
+                      setVariantError(false);
+                    }}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-extrabold border-2 transition-all ${
+                      active
+                        ? 'border-red-600 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+                        : variantError
+                        ? 'border-red-400 text-[#4B362E] dark:text-zinc-300'
+                        : 'border-[#EAD8C8] dark:border-zinc-700 text-[#4B362E] dark:text-zinc-300 hover:border-red-400'
+                    }`}
+                  >
+                    {v.name} • ₹{v.price}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {hasHalfFull && (
           <div className="grid grid-cols-2 gap-2 pt-1">
             <button
@@ -166,8 +226,10 @@ export default function FoodCard({ food }) {
         <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#F0E2D6] dark:border-zinc-800">
           <div>
             <div className="flex items-baseline gap-1.5">
-              <span className="text-xl font-extrabold text-[#2D1B14] dark:text-white">₹{effectivePrice}</span>
-              {!hasHalfFull && food.discountPrice > 0 && (
+              <span className="text-xl font-extrabold text-[#2D1B14] dark:text-white">
+                {hasVariants && !selectedVariant ? `From ₹${effectivePrice}` : `₹${effectivePrice}`}
+              </span>
+              {!hasVariants && !hasHalfFull && food.discountPrice > 0 && (
                 <span className="text-xs line-through text-zinc-400">₹{food.price}</span>
               )}
             </div>

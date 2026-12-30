@@ -398,7 +398,7 @@ export default function AdminPersonalCoupons({ preselectedCustomer, onClearPrese
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="font-extrabold text-base">Issued Personal Coupons History</h3>
           <div className="flex flex-wrap gap-1.5">
-            {['All', 'Active', 'Used', 'Expired', 'Deactivated'].map((st) => (
+            {['All', 'Active', 'Reserved', 'Used', 'Expired', 'Deactivated'].map((st) => (
               <button
                 key={st}
                 type="button"
@@ -423,6 +423,8 @@ export default function AdminPersonalCoupons({ preselectedCustomer, onClearPrese
               const statusColor =
                 c.computedStatus === 'Active'
                   ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : c.computedStatus === 'Reserved'
+                  ? 'bg-purple-500/15 text-purple-700 dark:text-purple-300'
                   : c.computedStatus === 'Used'
                   ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                   : c.computedStatus === 'Expired'
@@ -469,11 +471,30 @@ export default function AdminPersonalCoupons({ preselectedCustomer, onClearPrese
                     <strong>
                       {c.discountType === 'percentage' ? `${c.discountValue}% (max ₹${c.maxDiscount})` : `₹${c.discountValue}`}
                     </strong>{' '}
-                    • Min Order: ₹{c.minOrderAmount} • Used: {c.usedCount}/{c.usageLimit}
+                    • Min Order: ₹{c.minOrderAmount} • Redeemed: {c.usedCount}/{c.usageLimit}
+                    {(c.reservedCount || c.reservedBy?.length || 0) > 0 && (
+                      <span className="ml-1.5 text-purple-600 dark:text-purple-300 font-bold">
+                        • Reserved: {c.reservedCount ?? c.reservedBy.length}
+                      </span>
+                    )}
                   </p>
                   <p className="text-[11px] text-zinc-500">
                     Valid: {formatISTDate(c.validFrom)} → {formatISTDate(c.validUntil)}
                   </p>
+                  {((c.reservedBy && c.reservedBy.length > 0) || (c.usedBy && c.usedBy.length > 0)) && (
+                    <div className="pt-1 border-t border-[#EAD8C8] dark:border-zinc-800 space-y-0.5 text-[11px]">
+                      {c.reservedBy?.map((r, i) => (
+                        <div key={`res-${i}`} className="text-purple-700 dark:text-purple-300 font-semibold">
+                          Reserved: {r.orderNumber || 'Order'} — ₹{r.discountApplied || 0}
+                        </div>
+                      ))}
+                      {c.usedBy?.slice(-3).map((u, i) => (
+                        <div key={`used-${i}`} className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                          Redeemed: {u.orderNumber || 'Order'} — ₹{u.discountApplied || 0}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {c.adminNote && (
                     <p className="text-[11px] italic text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1 rounded-lg">
                       Note: {c.adminNote}

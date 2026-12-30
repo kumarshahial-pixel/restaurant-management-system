@@ -228,7 +228,7 @@ router.post('/', protect, async (req, res, next) => {
       preOrderedItems: preOrderedItems || [],
       advanceAmount: settings.advanceBookingCharge || 0,
       paymentStatus: settings.advanceBookingCharge > 0 ? 'Pending' : 'Not Required',
-      status: 'Confirmed',
+      status: 'Pending',
       qrCodeDataUrl,
       specialRequests: specialRequests || '',
     });
@@ -298,7 +298,64 @@ router.patch('/:id/status', protect, async (req, res, next) => {
       return res.status(403).json({ message: 'Not authorized to modify this reservation' });
     }
 
-    const { status, cancelReason, date, startTime, durationMinutes } = req.body;
+    const { status, cancelReason, date, startTime, durationMinutes, tableId } = req.body;
+
+    // Table reassignment with double-booking prevention
+    let targetTableId = reservation.table?._id || reservation.table;
+    if (tableId && tableId.toString() !== targetTableId?.toString()) {
+      const newTable = await Table.findById(tableId);
+      if (!newTable || newTable.isBlocked || !newTable.isAvailable) {
+        return res.status(400).json({ message: 'Selected table is unavailable or blocked.' });
+      }
+      if (newTable.capacity < reservation.guests) {
+        return res.status(400).json({
+          message: `Table ${newTable.tableNumber} seats up to ${newTable.capacity} guests (reservation has ${reservation.guests}).`,
+        });
+      }
+      targetTableId = newTable._id;
+    }
+
+    const nextDate = date || reservation.date;
+    const nextStartTime = startTime || reservation.startTime;
+    const nextDur = Number(durationMinutes || reservation.durationMinutes);
+    const nextStartMin = timeToMinutes(nextStartTime);
+    const nextEndMin = nextStartMin + nextDur;
+    const nextStatus = status || reservation.status;
+
+    if (
+      ['Pending', 'Confirmed', 'Seated'].includes(nextStatus) &&
+      (tableId || date || startTime || durationMinutes || status)
+    ) {
+      const conflict = await Reservation.findOne({
+        _id: { $ne: reservation._id },
+        table: targetTableId,
+        date: nextDate,
+        status: { $in: ['Pending', 'Confirmed', 'Seated'] },
+        startMinutes: { $lt: nextEndMin },
+        endMinutes: { $gt: nextStartMin },
+      });
+      if (conflict) {
+        return res.status(409).json({
+          message: `Double-booking prevented: Table is already booked from ${conflict.startTime} to ${conflict.endTime} on ${nextDate}.`,
+        });
+      }
+    }
+
+    if (tableId && targetTableId.toString() !== (reservation.table?._id || reservation.table)?.toString()) {
+      const newTable = await Table.findById(targetTableId);
+      reservation.table = newTable._id;
+      reservation.diningArea = newTable.diningArea;
+    }
+
+    if (date || startTime || durationMinutes) {
+      reservation.date = nextDate;
+      reservation.startTime = nextStartTime;
+      reservation.durationMinutes = nextDur;
+      reservation.startMinutes = nextStartMin;
+      reservation.endMinutes = nextEndMin;
+      reservation.endTime = minutesToTime(nextEndMin);
+    }
+
     if (status) {
       reservation.status = status;
       if (status === 'Cancelled') {
@@ -306,43 +363,35 @@ router.patch('/:id/status', protect, async (req, res, next) => {
         reservation.cancelReason = cancelReason || 'Cancelled by user';
       }
       if (status === 'Seated' && reservation.table) {
-        await Table.findByIdAndUpdate(reservation.table._id, { occupancyStatus: 'Occupied' });
+        await Table.findByIdAndUpdate(reservation.table._id || reservation.table, { occupancyStatus: 'Occupied' });
       }
       if (status === 'Completed' && reservation.table) {
-        await Table.findByIdAndUpdate(reservation.table._id, {
+        await Table.findByIdAndUpdate(reservation.table._id || reservation.table, {
           occupancyStatus: 'Cleaning',
           cleaningStatus: 'Needs Cleaning',
         });
       }
     }
 
-    // Reschedule support with overlap check
-    if (date && startTime) {
-      const dur = Number(durationMinutes || reservation.durationMinutes);
-      const startMin = timeToMinutes(startTime);
-      const endMin = startMin + dur;
-      const conflict = await Reservation.findOne({
-        _id: { $ne: reservation._id },
-        table: reservation.table._id,
-        date,
-        status: { $in: ['Pending', 'Confirmed', 'Seated'] },
-        startMinutes: { $lt: endMin },
-        endMinutes: { $gt: startMin },
+    await reservation.save();
+    await reservation.populate('table');
+
+    if (isStaffOrAbove && reservation.user) {
+      await Notification.create({
+        user: reservation.user,
+        targetRole: 'customer',
+        title: `Reservation ${reservation.bookingId} ${reservation.status}`,
+        message: `Table ${reservation.table?.tableNumber || ''} on ${reservation.date} (${reservation.startTime}) is now ${reservation.status}.`,
+        type: 'reservation',
+        link: '/my-bookings',
       });
-      if (conflict) {
-        return res.status(409).json({ message: 'Requested reschedule slot overlaps with another booking' });
-      }
-      reservation.date = date;
-      reservation.startTime = startTime;
-      reservation.durationMinutes = dur;
-      reservation.startMinutes = startMin;
-      reservation.endMinutes = endMin;
-      reservation.endTime = minutesToTime(endMin);
     }
 
-    await reservation.save();
     const io = req.app.get('io');
-    if (io) io.emit('reservation:updated', reservation);
+    if (io) {
+      io.emit('reservation:updated', reservation);
+      if (reservation.user) io.to(`user:${reservation.user}`).emit('reservation:updated', reservation);
+    }
     res.json(reservation);
   } catch (err) {
     next(err);

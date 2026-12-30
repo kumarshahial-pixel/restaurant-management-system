@@ -133,16 +133,16 @@ export default function Navbar() {
   if (!user) return null;
 
   return (
-    <header className="sticky top-0 z-40 w-full">
+    <header className="sticky top-0 z-40 w-full max-w-full overflow-x-clip">
       {announcement && (
-        <div className="bg-gradient-to-r from-red-700 via-red-600 to-orange-500 text-white text-xs font-medium py-1.5 px-4 text-center flex items-center justify-center gap-2">
+        <div className="bg-gradient-to-r from-red-700 via-red-600 to-orange-500 text-white text-[11px] sm:text-xs font-medium py-1.5 px-3 sm:px-4 text-center flex items-center justify-center gap-1.5 leading-snug">
           <Sparkles className="w-3.5 h-3.5 shrink-0" />
-          <span>{announcement}</span>
+          <span className="break-words">{announcement}</span>
         </div>
       )}
       <nav className="bg-white/90 dark:bg-zinc-950/90 backdrop-blur-lg border-b border-zinc-200 dark:border-zinc-800">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link to="/" className="shrink-0">
+        <div className="max-w-7xl mx-auto px-2.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-4">
+          <Link to="/" className="shrink-0 min-w-0">
             <Logo />
           </Link>
 
@@ -164,20 +164,22 @@ export default function Navbar() {
             ))}
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
             <button
               onClick={() => setLang(lang === 'en' ? 'hi' : 'en')}
               title="Switch Language"
-              className="p-2 rounded-lg text-xs font-bold border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-1"
+              aria-label="Switch Language"
+              className="h-8 sm:h-9 px-1.5 sm:px-2.5 rounded-lg text-[11px] sm:text-xs font-bold border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1 shrink-0"
             >
-              <Globe className="w-4 h-4 text-orange-500" />
+              <Globe className="w-4 h-4 text-orange-500 shrink-0" />
               <span className="uppercase">{lang}</span>
             </button>
 
             <button
               onClick={() => setDarkMode(!darkMode)}
               title="Toggle Theme"
-              className="p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              aria-label="Toggle Theme"
+              className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"
             >
               {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-zinc-700" />}
             </button>
@@ -187,8 +189,9 @@ export default function Navbar() {
                 <button
                   type="button"
                   onClick={() => setNotifMenuOpen((p) => !p)}
-                  className="relative p-2 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  className="relative h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"
                   title="Notifications"
+                  aria-label="Notifications"
                 >
                   <Bell className="w-4 h-4 text-zinc-700 dark:text-zinc-200" />
                   {notifications.filter((n) => !n.isRead).length > 0 && (
@@ -198,7 +201,7 @@ export default function Navbar() {
                   )}
                 </button>
                 {notifMenuOpen && (
-                  <div className="absolute right-0 mt-2 w-72 sm:w-80 rounded-2xl bg-white dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 shadow-2xl z-50 overflow-hidden">
+                  <div className="fixed sm:absolute right-2 sm:right-0 left-2 sm:left-auto mt-2 sm:w-80 rounded-2xl bg-white dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 shadow-2xl z-50 overflow-hidden">
                     <div className="px-4 py-2.5 bg-[#2D1B14] text-white flex items-center justify-between text-xs font-extrabold">
                       <span>Notifications</span>
                       <button
@@ -258,8 +261,9 @@ export default function Navbar() {
 
             <Link
               to="/cart"
-              className="relative p-2 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-white hover:bg-red-600 transition-colors"
+              className="relative h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-zinc-900 dark:bg-zinc-800 text-white hover:bg-red-600 transition-colors inline-flex items-center justify-center shrink-0"
               title="Shopping Cart"
+              aria-label="Shopping Cart"
             >
               <ShoppingBag className="w-4 h-4" />
               {totalCount > 0 && (
@@ -375,8 +379,10 @@ export default function Navbar() {
             )}
 
             <button
+              type="button"
               onClick={() => setOpen(!open)}
-              className="lg:hidden p-2 rounded-lg border border-zinc-200 dark:border-zinc-800"
+              aria-label={open ? 'Close menu' : 'Open menu'}
+              className="lg:hidden h-8 w-8 sm:h-9 sm:w-9 rounded-lg border border-zinc-200 dark:border-zinc-800 inline-flex items-center justify-center shrink-0 translate-y-[1px]"
             >
               {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>

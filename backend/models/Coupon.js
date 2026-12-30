@@ -55,6 +55,16 @@ const couponSchema = new mongoose.Schema(
         usedAt: { type: Date, default: Date.now },
       },
     ],
+    reservedBy: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order' },
+        orderNumber: { type: String, default: '' },
+        discountApplied: { type: Number, default: 0 },
+        validUntilAtPlacement: { type: Date },
+        reservedAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );

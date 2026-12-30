@@ -139,7 +139,7 @@ router.get('/analytics', protect, authorize('admin'), async (req, res, next) => 
       popularFoods,
       recentBookings,
     ] = await Promise.all([
-      Order.find(),
+      Order.find({ isDraft: { $ne: true } }),
       User.countDocuments({ role: 'customer' }),
       Food.countDocuments(),
       Reservation.countDocuments(),
@@ -771,10 +771,10 @@ router.get('/customers', protect, authorize('admin'), async (req, res, next) => 
     await backfillMissingCustomerIds();
     const [customers, allOrders] = await Promise.all([
       User.find({ role: 'customer' })
-        .select('customerId name email phone createdAt isActive loyaltyPoints membershipTier')
+        .select('customerId name email phone createdAt isActive isBlocked blockedAt blockReason blockedByName blockHistory loyaltyPoints membershipTier')
         .sort({ createdAt: -1 })
         .lean(),
-      Order.find({ user: { $ne: null } })
+      Order.find({ user: { $ne: null }, isDraft: { $ne: true } })
         .select('user orderNumber totalAmount status paymentStatus items createdAt')
         .sort({ createdAt: -1 })
         .lean(),
@@ -852,7 +852,7 @@ router.get('/customers/:id/analytics', protect, authorize('admin'), async (req, 
     const selectedMonth = parseInt(req.query.month, 10) || nowIst.getUTCMonth() + 1; // 1-12
 
     const [orders, assignedCoupons] = await Promise.all([
-      Order.find({ user: customer._id }).sort({ createdAt: -1 }).lean(),
+      Order.find({ user: customer._id, isDraft: { $ne: true } }).sort({ createdAt: -1 }).lean(),
       Coupon.find({ couponScope: 'personal', assignedTo: customer._id }).sort({ createdAt: -1 }).lean(),
     ]);
 
@@ -999,14 +999,111 @@ router.get('/customers/:id/analytics', protect, authorize('admin'), async (req, 
   }
 });
 
-// ADMIN ONLY: Payments list & Refunds (Manager CANNOT access payment secrets/refunds)
+// ADMIN ONLY: Unified Payment Management ledger (UPI, QR, COD, Razorpay)
 router.get('/payments', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const payments = await Payment.find()
-      .populate('user', 'name email')
-      .populate('order', 'orderNumber totalAmount')
-      .sort({ createdAt: -1 });
-    res.json(payments);
+    const [orders, payments] = await Promise.all([
+      Order.find({ isDraft: { $ne: true } })
+        .populate('user', 'name email phone customerId')
+        .sort({ createdAt: -1 })
+        .lean(),
+      Payment.find().lean(),
+    ]);
+
+    const paymentByOrder = new Map();
+    for (const p of payments) {
+      if (p.order) paymentByOrder.set(String(p.order), p);
+    }
+
+    const ledger = orders.map((o) => {
+      const p = paymentByOrder.get(String(o._id)) || null;
+      const isRefunded = o.paymentStatus === 'Refunded' || p?.status === 'Refunded';
+      return {
+        _id: o._id,
+        paymentId: p?._id || null,
+        orderId: o._id,
+        orderNumber: o.orderNumber,
+        customerName: o.customerName || o.user?.name || 'Customer',
+        customerPhone: o.customerPhone || o.user?.phone || '',
+        customerEmail: o.customerEmail || o.user?.email || '',
+        customerId: o.user?.customerId || '',
+        amount: Number(o.totalAmount || 0),
+        subtotal: Number(o.subtotal || 0),
+        discountAmount: Number(o.discountAmount || 0),
+        deliveryCharge: Number(o.deliveryCharge || 0),
+        paymentMethod: o.paymentMethod,
+        paymentStatus: o.paymentStatus,
+        orderStatus: o.status,
+        transactionRef: o.upiPaymentRef || o.razorpayPaymentId || o.utrNumber || p?.upiPaymentRef || '',
+        paymentScreenshot: o.paymentScreenshot || p?.screenshotUrl || '',
+        paymentDate: o.paymentSubmittedAt || o.confirmedAt || o.createdAt,
+        verifiedAt: o.paymentVerification?.verifiedAt || o.codCollectedAt || p?.verifiedAt || null,
+        verifiedByName: o.paymentVerification?.verifiedByName || o.codCollectedByName || p?.verifiedByName || '',
+        rejectionReason: o.paymentVerification?.rejectionReason || p?.rejectionReason || '',
+        codCollectedAt: o.codCollectedAt || null,
+        codCollectedByName: o.codCollectedByName || '',
+        refundStatus: isRefunded ? 'Refunded' : 'None',
+        refundAmount: p?.refundAmount || (isRefunded ? o.totalAmount : 0),
+        refundId: p?.refundId || '',
+        createdAt: o.createdAt,
+      };
+    });
+
+    res.json(ledger);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN ONLY: Mark COD payment as collected (prevents duplicate collection)
+router.post('/payments/cod/:orderId/collect', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const order = await Order.findById(req.params.orderId);
+    if (!order || order.isDraft) return res.status(404).json({ message: 'Order not found' });
+    if (order.paymentMethod !== 'COD') {
+      return res.status(400).json({ message: 'Only Cash on Delivery orders can be marked collected here.' });
+    }
+    if (order.status === 'Cancelled') {
+      return res.status(400).json({ message: 'Cancelled orders cannot be marked as collected.' });
+    }
+    if (order.paymentStatus === 'Paid' || order.codCollectedAt) {
+      return res.status(409).json({ message: 'COD payment has already been marked as collected.' });
+    }
+
+    const now = new Date();
+    order.paymentStatus = 'Paid';
+    order.codCollectedAt = now;
+    order.codCollectedBy = req.user._id;
+    order.codCollectedByName = req.user.name;
+    await order.save();
+
+    await Payment.findOneAndUpdate(
+      { order: order._id },
+      {
+        status: 'Verified',
+        verifiedAt: now,
+        verifiedBy: req.user._id,
+        verifiedByName: req.user.name,
+        $push: {
+          verificationHistory: {
+            action: 'COD Collected',
+            adminId: req.user._id,
+            adminName: req.user.name,
+            note: `COD cash ₹${order.totalAmount} collected`,
+            at: now,
+          },
+        },
+      },
+      { upsert: true }
+    );
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${order.user}`).emit('order:updated', order);
+      io.to('role:admin').emit('order:updated', order);
+    }
+
+    res.json({ message: `COD payment ₹${order.totalAmount} marked as collected.`, order });
   } catch (err) {
     next(err);
   }
@@ -1014,14 +1111,29 @@ router.get('/payments', protect, authorize('admin'), async (req, res, next) => {
 
 router.post('/payments/:id/refund', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const payment = await Payment.findById(req.params.id);
-    if (!payment) return res.status(404).json({ message: 'Payment not found' });
+    let payment = await Payment.findById(req.params.id);
+    if (!payment) {
+      payment = await Payment.findOne({ order: req.params.id });
+    }
+    if (!payment) return res.status(404).json({ message: 'Payment record not found' });
+    if (payment.status === 'Refunded') {
+      return res.status(409).json({ message: 'Payment has already been refunded.' });
+    }
     payment.status = 'Refunded';
     payment.refundAmount = req.body.amount || payment.amount;
     payment.refundId = `REF-${Date.now().toString().slice(-6)}`;
     await payment.save();
     if (payment.order) {
-      await Order.findByIdAndUpdate(payment.order, { paymentStatus: 'Refunded', status: 'Cancelled' });
+      const updatedOrder = await Order.findByIdAndUpdate(
+        payment.order,
+        { paymentStatus: 'Refunded', status: 'Cancelled' },
+        { new: true }
+      );
+      const io = req.app.get('io');
+      if (io && updatedOrder) {
+        io.to('role:admin').emit('order:updated', updatedOrder);
+        if (updatedOrder.user) io.to(`user:${updatedOrder.user}`).emit('order:updated', updatedOrder);
+      }
     }
     res.json(payment);
   } catch (err) {
@@ -1032,10 +1144,40 @@ router.post('/payments/:id/refund', protect, authorize('admin'), async (req, res
 // ADMIN: Staff Management
 router.get('/staff', protect, authorize('admin', 'staff'), async (req, res, next) => {
   try {
-    const staff = await Staff.find()
+    const { month, year } = req.query;
+    const nowIST = toIST(new Date());
+    const targetYear = String(year || nowIST.getUTCFullYear());
+    const targetMonth = String(month || String(nowIST.getUTCMonth() + 1).padStart(2, '0')).padStart(2, '0');
+    const targetMonthKey = `${targetYear}-${targetMonth}`;
+
+    const staffList = await Staff.find()
       .populate('user', 'name email phone role isActive')
-      .populate('assignedTables');
-    res.json(staff);
+      .populate('assignedTables')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const enriched = staffList.map((s) => {
+      const payments = Array.isArray(s.salaryPayments) ? s.salaryPayments : [];
+      const monthPayments = payments.filter((p) => p.month === targetMonthKey);
+      const paidForMonth = monthPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+      const monthlySalary = Number(s.monthlySalary || 0);
+      const remainingForMonth = Math.max(0, monthlySalary - paidForMonth);
+      const totalPaidAllTime = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+      return {
+        ...s,
+        displayName: s.fullName || s.user?.name || 'Staff Member',
+        displayPhone: s.phone || s.user?.phone || '',
+        displayEmail: s.email || s.user?.email || '',
+        displayRole: s.roleTitle || s.department || s.user?.role || 'Staff',
+        targetMonthKey,
+        paidForMonth,
+        remainingForMonth,
+        totalPaidAllTime,
+      };
+    });
+
+    res.json(enriched);
   } catch (err) {
     next(err);
   }
@@ -1043,26 +1185,151 @@ router.get('/staff', protect, authorize('admin', 'staff'), async (req, res, next
 
 router.post('/staff', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const { name, email, phone, password, department, shift, role = 'staff' } = req.body;
-    const existing = await User.findOne({ email: email.toLowerCase() });
-    if (existing) return res.status(409).json({ message: 'Email already exists' });
-
-    const user = await User.create({
+    const {
+      fullName,
       name,
       email,
       phone,
-      password: password || 'Chilli@2026',
-      role: role === 'kitchen' ? 'kitchen' : 'staff',
-    });
+      password,
+      roleTitle,
+      department,
+      shift,
+      joiningDate,
+      monthlySalary,
+      role = 'staff',
+      createLoginAccount = false,
+    } = req.body;
+
+    const finalName = String(fullName || name || '').trim();
+    const finalPhone = String(phone || '').trim();
+    const finalEmail = String(email || '').trim().toLowerCase();
+
+    if (!finalName || !finalPhone) {
+      return res.status(400).json({ message: 'Full name and mobile phone number are required.' });
+    }
+    const salaryNum = Number(monthlySalary);
+    if (monthlySalary === undefined || monthlySalary === '' || !Number.isFinite(salaryNum) || salaryNum < 0) {
+      return res.status(400).json({ message: 'Monthly salary must be a valid non-negative number.' });
+    }
+
+    let linkedUserId = undefined;
+    if (createLoginAccount && finalEmail) {
+      const existing = await User.findOne({ email: finalEmail });
+      if (existing) return res.status(409).json({ message: 'Email already exists' });
+      const user = await User.create({
+        name: finalName,
+        email: finalEmail,
+        phone: finalPhone,
+        password: password || 'Chilli@2026',
+        role: role === 'kitchen' ? 'kitchen' : 'staff',
+      });
+      linkedUserId = user._id;
+    }
 
     const staff = await Staff.create({
-      user: user._id,
-      employeeId: `CE-STF-${Math.floor(100 + Math.random() * 900)}`,
-      department: department || 'Service',
+      ...(linkedUserId ? { user: linkedUserId } : {}),
+      employeeId: `CE-STF-${Date.now().toString().slice(-5)}`,
+      fullName: finalName,
+      phone: finalPhone,
+      email: finalEmail,
+      roleTitle: String(roleTitle || department || 'Kitchen Staff').trim(),
+      department: ['Service', 'Kitchen', 'Cleaning', 'Host', 'Delivery', 'Management'].includes(department)
+        ? department
+        : 'Service',
       shift: shift || 'Full Day',
+      joiningDate: joiningDate ? new Date(joiningDate) : new Date(),
+      monthlySalary: salaryNum,
+      isActive: true,
     });
 
-    res.status(201).json(await staff.populate('user', 'name email phone role'));
+    res.status(201).json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.put('/staff/:id', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const { fullName, phone, email, roleTitle, department, shift, joiningDate, monthlySalary, isActive } = req.body;
+    if (fullName !== undefined) staff.fullName = String(fullName).trim();
+    if (phone !== undefined) staff.phone = String(phone).trim();
+    if (email !== undefined) staff.email = String(email).trim().toLowerCase();
+    if (roleTitle !== undefined) staff.roleTitle = String(roleTitle).trim();
+    if (department !== undefined) staff.department = department;
+    if (shift !== undefined) staff.shift = shift;
+    if (joiningDate !== undefined) staff.joiningDate = new Date(joiningDate);
+    if (monthlySalary !== undefined) {
+      const salaryNum = Number(monthlySalary);
+      if (monthlySalary === '' || !Number.isFinite(salaryNum) || salaryNum < 0) {
+        return res.status(400).json({ message: 'Monthly salary must be a valid non-negative number.' });
+      }
+      staff.monthlySalary = salaryNum;
+    }
+    if (isActive !== undefined) staff.isActive = Boolean(isActive);
+
+    await staff.save();
+    res.json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/staff/:id/salary', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const { month, amount, paymentDate, paymentMethod = 'Cash', notes = '' } = req.body;
+    if (!month || !/^\d{4}-\d{2}$/.test(String(month))) {
+      return res.status(400).json({ message: 'Valid salary month (YYYY-MM) is required.' });
+    }
+    const amtNum = Number(amount);
+    if (amount === '' || amount === undefined || !Number.isFinite(amtNum) || amtNum <= 0) {
+      return res.status(400).json({ message: 'Payment amount must be greater than 0.' });
+    }
+
+    const payDateObj = paymentDate ? new Date(paymentDate) : new Date();
+    const payDateStr = payDateObj.toISOString().split('T')[0];
+
+    // Prevent accidental duplicate identical payment submission
+    const duplicate = (staff.salaryPayments || []).find(
+      (p) =>
+        p.month === month &&
+        Number(p.amount) === amtNum &&
+        p.paymentMethod === paymentMethod &&
+        new Date(p.paymentDate).toISOString().split('T')[0] === payDateStr &&
+        String(p.notes || '').trim() === String(notes || '').trim()
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        message: 'A matching salary payment entry for this date, month, and amount already exists.',
+      });
+    }
+
+    staff.salaryPayments.push({
+      month,
+      amount: amtNum,
+      paymentDate: payDateObj,
+      paymentMethod,
+      notes: String(notes || '').trim(),
+      recordedBy: req.user._id,
+      recordedByName: req.user.name,
+    });
+    await staff.save();
+    res.status(201).json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/staff/:id', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findByIdAndDelete(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+    res.json({ message: 'Staff member removed' });
   } catch (err) {
     next(err);
   }
@@ -1153,7 +1420,7 @@ router.post('/payment-settings/qr', protect, authorize('admin'), upload.single('
 router.get('/qr-payments', protect, authorize('admin'), async (req, res, next) => {
   try {
     const [orders, settings] = await Promise.all([
-      Order.find({ paymentMethod: { $in: ['QR', 'UPI'] } }).sort({ createdAt: -1 }),
+      Order.find({ paymentMethod: { $in: ['QR', 'UPI'] }, isDraft: { $ne: true } }).sort({ createdAt: -1 }),
       RestaurantSettings.findOne(),
     ]);
 
@@ -1342,6 +1609,56 @@ router.post('/qr-payments/:orderId/reject', protect, authorize('admin'), async (
     sendPaymentStatusEmail({ order, status: 'Rejected', reason }).catch(() => {});
 
     res.json({ message: 'Payment rejected and customer notified.', order });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Block & Unblock Customers (Preserves all orders & history)
+router.patch('/customers/:id/block', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ message: 'Customer not found' });
+    if (target.role === 'admin' || target.isPrimaryOwner) {
+      return res.status(403).json({ message: 'Admin accounts cannot be blocked.' });
+    }
+    const reason = String(req.body.reason || 'Blocked by Admin').trim();
+    target.isBlocked = true;
+    target.blockedAt = new Date();
+    target.blockReason = reason;
+    target.blockedBy = req.user._id;
+    target.blockedByName = req.user.name;
+    target.blockHistory = target.blockHistory || [];
+    target.blockHistory.push({
+      action: 'Blocked',
+      reason,
+      by: req.user._id,
+      byName: req.user.name,
+      at: new Date(),
+    });
+    await target.save();
+    res.json({ message: `${target.name} has been blocked.`, customer: target });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/customers/:id/unblock', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const target = await User.findById(req.params.id);
+    if (!target) return res.status(404).json({ message: 'Customer not found' });
+    const reason = String(req.body.reason || 'Unblocked by Admin').trim();
+    target.isBlocked = false;
+    target.blockHistory = target.blockHistory || [];
+    target.blockHistory.push({
+      action: 'Unblocked',
+      reason,
+      by: req.user._id,
+      byName: req.user.name,
+      at: new Date(),
+    });
+    await target.save();
+    res.json({ message: `${target.name} has been unblocked.`, customer: target });
   } catch (err) {
     next(err);
   }

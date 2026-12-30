@@ -32,6 +32,8 @@ export default function AddFoodItem() {
   const [isTodaysSpecial, setIsTodaysSpecial] = useState(false);
   const [customGroup, setCustomGroup] = useState('Portion');
   const [customOptions, setCustomOptions] = useState('Half:0, Full:120');
+  const [variants, setVariants] = useState([]);
+  const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -57,10 +59,19 @@ export default function AddFoodItem() {
     setCategory(f.category?._id || f.category || categories[0]?._id || '');
     setDietaryType(f.dietaryType || 'Pure Veg');
     setSpiceLevel(f.spiceLevel || 'Medium');
-    setPrice(f.price || '');
-    setHalfPrice(f.halfPrice || '');
-    setFullPrice(f.fullPrice || '');
-    setDiscountPrice(f.discountPrice || '');
+    setPrice(f.price !== undefined && f.price !== null ? String(f.price) : '');
+    setHalfPrice(f.halfPrice !== undefined && f.halfPrice !== null ? String(f.halfPrice) : '');
+    setFullPrice(f.fullPrice !== undefined && f.fullPrice !== null ? String(f.fullPrice) : '');
+    setDiscountPrice(f.discountPrice !== undefined && f.discountPrice !== null && f.discountPrice > 0 ? String(f.discountPrice) : '');
+    setVariants(
+      Array.isArray(f.variants)
+        ? f.variants.map((v) => ({
+            name: v.name || '',
+            price: v.price !== undefined && v.price !== null ? String(v.price) : '',
+            isAvailable: v.isAvailable !== false,
+          }))
+        : []
+    );
     setPrepTimeMinutes(f.prepTimeMinutes || 20);
     setIngredients((f.ingredients || []).join(', '));
     setImage(f.image || '');
@@ -70,8 +81,64 @@ export default function AddFoodItem() {
     addToast(asEdit ? 'Editing Dish' : 'Dish Template Loaded', f.name, 'info');
   };
 
+  const addVariantRow = () => {
+    setVariants((prev) => [...prev, { name: '', price: '', isAvailable: true }]);
+  };
+
+  const updateVariantRow = (idx, field, val) => {
+    setVariants((prev) => prev.map((v, i) => (i === idx ? { ...v, [field]: val } : v)));
+  };
+
+  const removeVariantRow = (idx) => {
+    setVariants((prev) => prev.filter((_, i) => i !== idx));
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setFormError('');
+
+    const cleanedVariants = [];
+    for (const v of variants) {
+      const vName = String(v.name || '').trim();
+      const vPriceStr = String(v.price ?? '').trim();
+      if (!vName) {
+        setFormError('Every variant must have a name (e.g. Half, Full, Family Pack).');
+        return;
+      }
+      const vPriceNum = Number(vPriceStr);
+      if (vPriceStr === '' || !Number.isFinite(vPriceNum) || vPriceNum < 0) {
+        setFormError(`Variant "${vName}" must have a valid price.`);
+        return;
+      }
+      cleanedVariants.push({ name: vName, price: vPriceNum, isAvailable: v.isAvailable !== false });
+    }
+
+    const priceStr = String(price ?? '').trim();
+    let finalPrice = Number(priceStr);
+    if (priceStr === '') {
+      if (cleanedVariants.length > 0) {
+        finalPrice = Math.min(...cleanedVariants.map((v) => v.price));
+      } else {
+        setFormError('Please enter a valid Price (₹).');
+        return;
+      }
+    } else if (!Number.isFinite(finalPrice) || finalPrice < 0) {
+      setFormError('Price must be a valid non-negative number.');
+      return;
+    }
+
+    for (const [label, val] of [
+      ['Half Price', halfPrice],
+      ['Full Price', fullPrice],
+      ['Discounted Price', discountPrice],
+    ]) {
+      const s = String(val ?? '').trim();
+      if (s !== '' && (!Number.isFinite(Number(s)) || Number(s) < 0)) {
+        setFormError(`${label} must be a valid non-negative number.`);
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const formData = new FormData();
@@ -80,10 +147,13 @@ export default function AddFoodItem() {
       formData.append('category', category);
       formData.append('dietaryType', dietaryType);
       formData.append('spiceLevel', spiceLevel);
-      formData.append('price', price);
-      if (halfPrice) formData.append('halfPrice', halfPrice);
-      if (fullPrice) formData.append('fullPrice', fullPrice);
-      formData.append('discountPrice', discountPrice || 0);
+      formData.append('price', String(finalPrice));
+      if (String(halfPrice ?? '').trim() !== '') formData.append('halfPrice', String(halfPrice).trim());
+      else formData.append('halfPrice', '');
+      if (String(fullPrice ?? '').trim() !== '') formData.append('fullPrice', String(fullPrice).trim());
+      else formData.append('fullPrice', '');
+      formData.append('discountPrice', String(discountPrice ?? '').trim() !== '' ? String(discountPrice).trim() : '0');
+      formData.append('variants', JSON.stringify(cleanedVariants));
       formData.append('prepTimeMinutes', prepTimeMinutes);
       formData.append('ingredients', ingredients);
       formData.append('isAvailable', isAvailable);
@@ -170,6 +240,11 @@ export default function AddFoodItem() {
 
         {/* Right: Create / Edit Form */}
         <form onSubmit={handleSubmit} className="lg:col-span-2 p-6 rounded-3xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 space-y-5 shadow-sm">
+          {formError && (
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 text-xs font-bold">
+              {formError}
+            </div>
+          )}
           <div className="grid sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">
               <label className="text-xs font-bold text-zinc-500">Food Name *</label>
@@ -202,23 +277,84 @@ export default function AddFoodItem() {
             </div>
 
             <div>
-              <label className="text-xs font-bold text-zinc-500">Price (₹) *</label>
-              <input required type="number" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="299" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
+              <label className="text-xs font-bold text-zinc-500">Price (₹) {variants.length > 0 ? '(optional if variants set)' : '*'}</label>
+              <input required={variants.length === 0} type="number" step="any" min="0" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="299" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
             </div>
 
             <div>
               <label className="text-xs font-bold text-zinc-500">Half Price (₹, optional)</label>
-              <input type="number" value={halfPrice} onChange={(e) => setHalfPrice(e.target.value)} placeholder="e.g. 50" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
+              <input type="number" step="any" min="0" value={halfPrice} onChange={(e) => setHalfPrice(e.target.value)} placeholder="e.g. 150" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
             </div>
 
             <div>
               <label className="text-xs font-bold text-zinc-500">Full Price (₹, optional)</label>
-              <input type="number" value={fullPrice} onChange={(e) => setFullPrice(e.target.value)} placeholder="e.g. 80" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
+              <input type="number" step="any" min="0" value={fullPrice} onChange={(e) => setFullPrice(e.target.value)} placeholder="e.g. 280" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
             </div>
 
             <div>
               <label className="text-xs font-bold text-zinc-500">Discounted Price (₹)</label>
-              <input type="number" value={discountPrice} onChange={(e) => setDiscountPrice(e.target.value)} placeholder="249" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
+              <input type="number" step="any" min="0" value={discountPrice} onChange={(e) => setDiscountPrice(e.target.value)} placeholder="249" className="w-full mt-1 px-4 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-sm outline-none" />
+            </div>
+
+            {/* Multiple Prices / Variants Section */}
+            <div className="sm:col-span-2 p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200 dark:border-zinc-700 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-zinc-700 dark:text-zinc-200">
+                    Multiple Prices / Variants (e.g. Half, Full, Family Pack)
+                  </h3>
+                  <p className="text-[11px] text-zinc-500">
+                    Add size or pack variants with separate prices and independent availability.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={addVariantRow}
+                  className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 shrink-0"
+                >
+                  + Add Variant
+                </button>
+              </div>
+              {variants.length > 0 && (
+                <div className="space-y-2">
+                  {variants.map((v, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        value={v.name}
+                        onChange={(e) => updateVariantRow(idx, 'name', e.target.value)}
+                        placeholder="Variant name (e.g. Family Pack)"
+                        className="col-span-5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-bold outline-none"
+                      />
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={v.price}
+                        onChange={(e) => updateVariantRow(idx, 'price', e.target.value)}
+                        placeholder="Price ₹"
+                        className="col-span-3 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-bold outline-none"
+                      />
+                      <label className="col-span-3 flex items-center gap-1.5 text-[11px] font-bold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={v.isAvailable !== false}
+                          onChange={(e) => updateVariantRow(idx, 'isAvailable', e.target.checked)}
+                          className="accent-red-600"
+                        />
+                        Available
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => removeVariantRow(idx)}
+                        className="col-span-1 text-red-600 hover:text-red-700 text-xs font-extrabold text-center"
+                        title="Remove variant"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
