@@ -114,8 +114,37 @@ const geocodeAddress = async ({ street = '', city = '', state = '', pincode = ''
 };
 
 const getRoadDistance = async (restLat, restLng, destLat, destLng) => {
-  // 1. Google Maps Distance Matrix (if configured)
+  // 1. Google Maps Routes API (preferred when GOOGLE_MAPS_API_KEY is configured)
   if (process.env.GOOGLE_MAPS_API_KEY) {
+    const routesData = await fetchJsonWithTimeout(
+      'https://routes.googleapis.com/directions/v2:computeRoutes',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Goog-Api-Key': process.env.GOOGLE_MAPS_API_KEY,
+          'X-Goog-FieldMask': 'routes.distanceMeters,routes.duration',
+        },
+        body: JSON.stringify({
+          origin: { location: { latLng: { latitude: restLat, longitude: restLng } } },
+          destination: { location: { latLng: { latitude: destLat, longitude: destLng } } },
+          travelMode: 'DRIVE',
+          routingPreference: 'TRAFFIC_AWARE',
+        }),
+      },
+      6000
+    );
+    const route = routesData?.routes?.[0];
+    if (route && Number.isFinite(route.distanceMeters)) {
+      const durationSec = parseInt(String(route.duration || '900s').replace('s', ''), 10) || 900;
+      return {
+        distanceKm: Number((route.distanceMeters / 1000).toFixed(2)),
+        estimatedMinutes: Math.max(15, Math.round(durationSec / 60) + 15),
+        source: 'google_routes_api',
+      };
+    }
+
+    // 1b. Google Maps Distance Matrix fallback
     const gData = await fetchJsonWithTimeout(
       `https://maps.googleapis.com/maps/api/distancematrix/json?origins=${restLat},${restLng}&destinations=${destLat},${destLng}&mode=driving&units=metric&key=${encodeURIComponent(process.env.GOOGLE_MAPS_API_KEY)}`
     );
@@ -165,9 +194,9 @@ const getRoadDistance = async (restLat, restLng, destLat, destLng) => {
 const DEFAULT_SLABS = [
   { minKm: 0, maxKm: 2, minOrderAmount: 199, label: '00–02 KM' },
   { minKm: 2, maxKm: 4, minOrderAmount: 299, label: '02–04 KM' },
-  { minKm: 4, maxKm: 5, minOrderAmount: 399, label: '04–05 KM' },
-  { minKm: 5, maxKm: 6, minOrderAmount: 499, label: '05–06 KM' },
-  { minKm: 6, maxKm: 8, minOrderAmount: 599, label: '07–08 KM' },
+  { minKm: 4, maxKm: 6, minOrderAmount: 399, label: '04–06 KM' },
+  { minKm: 6, maxKm: 10, minOrderAmount: 499, label: '06–10 KM' },
+  { minKm: 10, maxKm: 15, minOrderAmount: 599, label: '10–15 KM' },
 ];
 
 const getDeliveryEvaluation = async ({ address = {}, subtotal = 0, orderType = 'Delivery' }, settings) => {
@@ -232,8 +261,8 @@ const getDeliveryEvaluation = async ({ address = {}, subtotal = 0, orderType = '
   }
 
   const distanceKm = road.distanceKm;
-  const maxKm = settings.maxDeliveryKm || 8;
-  const slabs = Array.isArray(settings.deliverySlabs) && settings.deliverySlabs.length > 0
+  const maxKm = Number(settings.maxDeliveryKm) > 8 ? Number(settings.maxDeliveryKm) : 15;
+  const slabs = Array.isArray(settings.deliverySlabs) && settings.deliverySlabs.length > 0 && Number(settings.maxDeliveryKm) >= 15
     ? settings.deliverySlabs
     : DEFAULT_SLABS;
 
@@ -443,6 +472,28 @@ router.post('/reverse-geocode', protect, async (req, res, next) => {
   }
 });
 
+// GET /api/orders/upi-config - Fetch active UPI QR & ID without creating any order
+router.get('/upi-config', protect, async (req, res, next) => {
+  try {
+    const settings = (await RestaurantSettings.findOne()) || {};
+    const upiId = String(settings?.upiPayment?.upiId || '').trim();
+    const merchantName = settings?.upiPayment?.merchantName || settings?.restaurantName || 'Chilli Express';
+    const qrCodeUrl = String(settings?.upiPayment?.qrCodeUrl || '').trim();
+    res.json({
+      upiId,
+      merchantName,
+      qrCodeUrl,
+      isQrAvailable: Boolean(qrCodeUrl),
+      isUpiAvailable: Boolean(upiId),
+      instructions:
+        settings?.upiPayment?.instructions ||
+        'Scan the official Chilli Express UPI QR code, complete the payment for the exact order amount, and enter your UTR / Reference Number.',
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/orders/calculate-delivery
 router.post('/calculate-delivery', protect, async (req, res, next) => {
   try {
@@ -612,6 +663,8 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       existingOrderId = '',
       idempotencyKey = '',
       submitOrder,
+      utrNumber = '',
+      upiAppSelected = '',
     } = req.body;
 
     const cleanIdempotencyKey = String(idempotencyKey || '').trim();
@@ -694,7 +747,7 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
     const settings = (await RestaurantSettings.findOne()) || {
       gstPercent: 0,
       deliveryCharge: 40,
-      maxDeliveryKm: 8,
+      maxDeliveryKm: 15,
       bulkDiscountThreshold: 1500,
       bulkDiscountPercent: 10,
     };
@@ -866,16 +919,18 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
         ? {
             upiPaymentRef,
             upiIdUsed,
+            utrNumber: String(utrNumber || '').trim(),
+            upiAppSelected: String(upiAppSelected || '').trim(),
             ...(screenshotUrl ? { paymentScreenshot: screenshotUrl, paymentSubmittedAt: new Date() } : {}),
             paymentVerification: {
               status: 'Pending Verification',
               history: [
                 {
-                  action: screenshotUrl ? 'Submitted' : 'Initiated',
+                  action: screenshotUrl || utrNumber ? 'Submitted' : 'Initiated',
                   by: req.user._id,
                   byName: req.user.name,
-                  reason: screenshotUrl
-                    ? 'Customer submitted UPI/QR payment screenshot for verification'
+                  reason: screenshotUrl || utrNumber
+                    ? `Customer submitted UPI/QR payment details${utrNumber ? ` (UTR: ${String(utrNumber).trim()})` : ''} for verification`
                     : `UPI payment session initialized (${upiPaymentRef})`,
                 },
               ],
@@ -992,15 +1047,16 @@ router.post('/', protect, upload.single('paymentScreenshot'), async (req, res, n
       ...(isUpiFlow
         ? {
             upiPaymentRef,
+            utrNumber: String(utrNumber || '').trim(),
             screenshotUrl,
             upiIdUsed,
-            ...(screenshotUrl ? { submittedAt: new Date() } : {}),
+            ...(screenshotUrl || utrNumber ? { submittedAt: new Date() } : {}),
             verificationHistory: [
               {
-                action: screenshotUrl ? 'Submitted' : 'Initiated',
+                action: screenshotUrl || utrNumber ? 'Submitted' : 'Initiated',
                 adminName: req.user.name,
-                note: screenshotUrl
-                  ? 'Customer submitted UPI payment screenshot'
+                note: screenshotUrl || utrNumber
+                  ? `Customer submitted UPI payment details${utrNumber ? ` (UTR: ${String(utrNumber).trim()})` : ''}`
                   : `UPI payment session initialized (${upiPaymentRef})`,
               },
             ],
@@ -1074,6 +1130,9 @@ router.post('/:id/confirm', protect, upload.single('paymentScreenshot'), async (
     if (req.body.upiAppSelected) {
       order.upiAppSelected = String(req.body.upiAppSelected).trim();
     }
+    if (req.body.utrNumber) {
+      order.utrNumber = String(req.body.utrNumber).trim();
+    }
 
     order.isDraft = false;
     order.status = 'Order Placed';
@@ -1106,12 +1165,13 @@ router.post('/:id/confirm', protect, upload.single('paymentScreenshot'), async (
       { order: order._id },
       {
         status: 'Pending Verification',
+        ...(order.utrNumber ? { utrNumber: order.utrNumber } : {}),
         ...(screenshotUrl ? { screenshotUrl, submittedAt: new Date() } : {}),
         $push: {
           verificationHistory: {
             action: 'Confirmed',
             adminName: req.user.name,
-            note: 'Customer confirmed UPI order',
+            note: `Customer confirmed UPI order${order.utrNumber ? ` (UTR: ${order.utrNumber})` : ''}`,
           },
         },
       },
@@ -1497,6 +1557,9 @@ router.post('/:id/upload-payment-proof', protect, upload.single('paymentScreensh
     const screenshotUrl = await uploadImage(req.file.path, req.file.mimetype);
     if (req.body.upiAppSelected) {
       order.upiAppSelected = String(req.body.upiAppSelected).trim();
+    }
+    if (req.body.utrNumber) {
+      order.utrNumber = String(req.body.utrNumber).trim();
     }
     order.paymentScreenshot = screenshotUrl;
     order.paymentSubmittedAt = new Date();

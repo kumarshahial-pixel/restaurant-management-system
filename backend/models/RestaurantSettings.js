@@ -26,7 +26,7 @@ const restaurantSettingsSchema = new mongoose.Schema(
     gstPercent: { type: Number, default: 0 },
     deliveryCharge: { type: Number, default: 40 },
     freeDeliveryThreshold: { type: Number, default: 1000 },
-    maxDeliveryKm: { type: Number, default: 8 },
+    maxDeliveryKm: { type: Number, default: 15 },
     bulkDiscountThreshold: { type: Number, default: 1500 },
     bulkDiscountPercent: { type: Number, default: 10 },
     deliverySlabs: {
@@ -41,9 +41,9 @@ const restaurantSettingsSchema = new mongoose.Schema(
       default: [
         { minKm: 0, maxKm: 2, minOrderAmount: 199, label: '00–02 KM' },
         { minKm: 2, maxKm: 4, minOrderAmount: 299, label: '02–04 KM' },
-        { minKm: 4, maxKm: 5, minOrderAmount: 399, label: '04–05 KM' },
-        { minKm: 5, maxKm: 6, minOrderAmount: 499, label: '05–06 KM' },
-        { minKm: 6, maxKm: 8, minOrderAmount: 599, label: '07–08 KM' },
+        { minKm: 4, maxKm: 6, minOrderAmount: 399, label: '04–06 KM' },
+        { minKm: 6, maxKm: 10, minOrderAmount: 499, label: '06–10 KM' },
+        { minKm: 10, maxKm: 15, minOrderAmount: 599, label: '10–15 KM' },
       ],
     },
     isAcceptingOrders: { type: Boolean, default: true },

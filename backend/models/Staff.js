@@ -51,6 +51,42 @@ const staffSchema = new mongoose.Schema(
       },
     ],
     isOnDuty: { type: Boolean, default: true },
+    weeklyRestDay: {
+      type: String,
+      enum: ['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+      default: 'None',
+    },
+    leaves: [
+      {
+        startDate: { type: String, required: true }, // YYYY-MM-DD
+        endDate: { type: String, required: true }, // YYYY-MM-DD
+        reason: { type: String, required: true, trim: true },
+        status: {
+          type: String,
+          enum: ['Pending', 'Approved', 'Rejected'],
+          default: 'Pending',
+        },
+        reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        reviewedByName: { type: String, default: '' },
+        reviewedAt: { type: Date },
+        adminNote: { type: String, default: '' },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
+    attendanceHistory: [
+      {
+        date: { type: String, required: true }, // YYYY-MM-DD
+        status: {
+          type: String,
+          enum: ['Present', 'Absent', 'On Leave', 'Off Duty', 'Weekly Rest'],
+          default: 'Present',
+        },
+        note: { type: String, default: '' },
+        updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        updatedByName: { type: String, default: '' },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
   },
   { timestamps: true }
 );

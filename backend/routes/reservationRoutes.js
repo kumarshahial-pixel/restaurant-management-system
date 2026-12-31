@@ -5,7 +5,8 @@ const Reservation = require('../models/Reservation');
 const RestaurantSettings = require('../models/RestaurantSettings');
 const Notification = require('../models/Notification');
 const { protect, authorize } = require('../middleware/authMiddleware');
-const { sendEmail } = require('../utils/emailService');
+const { sendEmail, sendBookingConfirmationEmail } = require('../utils/emailService');
+const { streamBookingPdf, generateBookingPdfBuffer } = require('../utils/bookingPdfGenerator');
 
 const router = express.Router();
 
@@ -240,16 +241,29 @@ router.post('/', protect, async (req, res, next) => {
       title: 'New Table Reservation',
       message: `${reservation.guestName} booked ${table.tableNumber} (${table.diningArea}) on ${date} at ${startTime}.`,
       type: 'reservation',
+      link: '/admin',
     });
 
     const io = req.app.get('io');
     if (io) io.emit('reservation:new', populated);
 
-    sendEmail({
-      to: reservation.guestEmail,
-      subject: `Chilli Express Table Confirmed - ${bookingId}`,
-      html: `<h2>Reservation Confirmed!</h2><p>Booking ID: <b>${bookingId}</b></p><p>Table: ${table.tableNumber} (${table.diningArea})</p><p>Date & Time: ${date} | ${startTime} - ${endTime}</p><p>Guests: ${guests}</p>`,
-    }).catch(() => {});
+    // Generate booking PDF (clearly labeled Pending Approval) and email customer + notify admin
+    generateBookingPdfBuffer(populated)
+      .then((pdfBuffer) => sendBookingConfirmationEmail({ reservation: populated, pdfBuffer }))
+      .catch(() => {});
+
+    if (settings.contactEmail) {
+      sendEmail({
+        to: settings.contactEmail,
+        subject: `[Admin Alert] New Table Booking ${bookingId} (Pending Approval)`,
+        html: `<p><strong>New Table Reservation Received</strong></p>
+          <p>Booking ID: <b>${bookingId}</b><br/>
+          Guest: ${reservation.guestName} (${reservation.guestPhone})<br/>
+          Table: ${table.tableNumber} (${table.diningArea})<br/>
+          Date &amp; Time: ${date} | ${startTime} - ${endTime}<br/>
+          Guests: ${guests}</p>`,
+      }).catch(() => {});
+    }
 
     res.status(201).json(populated);
   } catch (err) {
@@ -286,13 +300,30 @@ router.get('/', protect, authorize('admin', 'staff'), async (req, res, next) => 
   }
 });
 
+// CUSTOMER/ADMIN/STAFF: Download Booking PDF Pass
+router.get('/:id/pdf', protect, async (req, res, next) => {
+  try {
+    const reservation = await Reservation.findById(req.params.id).populate('table');
+    if (!reservation) return res.status(404).json({ message: 'Reservation not found' });
+
+    const isOwner = reservation.user && reservation.user.toString() === req.user._id.toString();
+    const isStaffOrAbove = ['admin', 'staff'].includes(req.user.role);
+    if (!isOwner && !isStaffOrAbove) {
+      return res.status(403).json({ message: 'Not authorized to download this booking PDF' });
+    }
+    return streamBookingPdf(reservation, res);
+  } catch (err) {
+    next(err);
+  }
+});
+
 // CUSTOMER/ADMIN/STAFF: Cancel or reschedule
 router.patch('/:id/status', protect, async (req, res, next) => {
   try {
     const reservation = await Reservation.findById(req.params.id).populate('table');
     if (!reservation) return res.status(404).json({ message: 'Reservation not found' });
 
-    const isOwner = reservation.user.toString() === req.user._id.toString();
+    const isOwner = reservation.user && reservation.user.toString() === req.user._id.toString();
     const isStaffOrAbove = ['admin', 'staff'].includes(req.user.role);
     if (!isOwner && !isStaffOrAbove) {
       return res.status(403).json({ message: 'Not authorized to modify this reservation' });
@@ -392,6 +423,14 @@ router.patch('/:id/status', protect, async (req, res, next) => {
       io.emit('reservation:updated', reservation);
       if (reservation.user) io.to(`user:${reservation.user}`).emit('reservation:updated', reservation);
     }
+
+    // When admin/staff confirms a booking, generate the Confirmed PDF and email the customer
+    if (status === 'Confirmed' && reservation.guestEmail && !reservation.guestEmail.endsWith('@anonymized.local')) {
+      generateBookingPdfBuffer(reservation)
+        .then((pdfBuffer) => sendBookingConfirmationEmail({ reservation, pdfBuffer }))
+        .catch(() => {});
+    }
+
     res.json(reservation);
   } catch (err) {
     next(err);

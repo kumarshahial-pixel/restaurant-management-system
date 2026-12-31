@@ -15,6 +15,9 @@ const protect = async (req, res, next) => {
     if (!user || !user.isActive) {
       return res.status(401).json({ message: 'Not authorized, account inactive or not found' });
     }
+    if (decoded.tv !== undefined && decoded.tv !== (user.tokenVersion || 0)) {
+      return res.status(401).json({ message: 'Session expired. Please log in again.' });
+    }
     if (user.isBlocked) {
       return res.status(403).json({
         message: `Your account has been blocked. Reason: ${user.blockReason || 'Account suspended by Admin'}. Please contact Chilli Express support.`,

@@ -15,6 +15,9 @@ const { protect, authorize } = require('../middleware/authMiddleware');
 const { upload, uploadImage } = require('../utils/upload');
 const { sendPaymentStatusEmail } = require('../utils/emailService');
 const { backfillMissingCustomerIds } = require('../utils/customerId');
+const { permanentlyDeleteCustomerAccount } = require('../utils/accountDeletion');
+const { normalizeIndianPhone } = require('../utils/phone');
+const Razorpay = require('razorpay');
 
 const router = express.Router();
 
@@ -1034,15 +1037,23 @@ router.get('/payments', protect, authorize('admin'), async (req, res, next) => {
         paymentMethod: o.paymentMethod,
         paymentStatus: o.paymentStatus,
         orderStatus: o.status,
-        transactionRef: o.upiPaymentRef || o.razorpayPaymentId || o.utrNumber || p?.upiPaymentRef || '',
+        transactionRef: o.utrNumber || o.upiPaymentRef || o.razorpayPaymentId || p?.utrNumber || p?.upiPaymentRef || '',
+        utrNumber: o.utrNumber || p?.utrNumber || '',
+        upiPaymentRef: o.upiPaymentRef || p?.upiPaymentRef || '',
         paymentScreenshot: o.paymentScreenshot || p?.screenshotUrl || '',
         paymentDate: o.paymentSubmittedAt || o.confirmedAt || o.createdAt,
         verifiedAt: o.paymentVerification?.verifiedAt || o.codCollectedAt || p?.verifiedAt || null,
         verifiedByName: o.paymentVerification?.verifiedByName || o.codCollectedByName || p?.verifiedByName || '',
         rejectionReason: o.paymentVerification?.rejectionReason || p?.rejectionReason || '',
+        verificationNotes: p?.verificationNotes || '',
+        verificationHistory: p?.verificationHistory || o.paymentVerification?.history || [],
         codCollectedAt: o.codCollectedAt || null,
         codCollectedByName: o.codCollectedByName || '',
-        refundStatus: isRefunded ? 'Refunded' : 'None',
+        refundStatus: p?.refundStatus && p.refundStatus !== 'None' ? p.refundStatus : isRefunded ? 'Completed' : 'None',
+        refundMethod: p?.refundMethod || (o.paymentMethod === 'Razorpay' ? 'Razorpay' : ['UPI', 'QR'].includes(o.paymentMethod) ? 'Manual UPI' : 'Cash'),
+        refundReason: p?.refundReason || '',
+        refundRequestedAt: p?.refundRequestedAt || null,
+        refundProcessedAt: p?.refundProcessedAt || null,
         refundAmount: p?.refundAmount || (isRefunded ? o.totalAmount : 0),
         refundId: p?.refundId || '',
         createdAt: o.createdAt,
@@ -1109,6 +1120,28 @@ router.post('/payments/cod/:orderId/collect', protect, authorize('admin'), async
   }
 });
 
+router.patch('/payments/:id/notes', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const notes = String(req.body.notes || '').trim();
+    let payment = await Payment.findById(req.params.id);
+    if (!payment) payment = await Payment.findOne({ order: req.params.id });
+    if (!payment) return res.status(404).json({ message: 'Payment record not found' });
+
+    payment.verificationNotes = notes;
+    payment.verificationHistory.push({
+      action: 'Note Added',
+      adminId: req.user._id,
+      adminName: req.user.name,
+      note: notes || 'Internal note updated',
+      at: new Date(),
+    });
+    await payment.save();
+    res.json(payment);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/payments/:id/refund', protect, authorize('admin'), async (req, res, next) => {
   try {
     let payment = await Payment.findById(req.params.id);
@@ -1116,13 +1149,93 @@ router.post('/payments/:id/refund', protect, authorize('admin'), async (req, res
       payment = await Payment.findOne({ order: req.params.id });
     }
     if (!payment) return res.status(404).json({ message: 'Payment record not found' });
-    if (payment.status === 'Refunded') {
+
+    const { action = 'complete', amount, reason = '', manualReference = '' } = req.body || {};
+    const now = new Date();
+    const isGateway = payment.method === 'Razorpay' && Boolean(payment.razorpayPaymentId);
+    const refundMethod = isGateway ? 'Razorpay' : ['UPI', 'QR'].includes(payment.method) ? 'Manual UPI' : 'Cash';
+
+    if (action === 'request') {
+      if (payment.status === 'Refunded' || payment.refundStatus === 'Completed') {
+        return res.status(409).json({ message: 'Payment has already been refunded.' });
+      }
+      payment.refundStatus = 'Requested';
+      payment.refundMethod = refundMethod;
+      payment.refundAmount = Number(amount || payment.amount);
+      payment.refundReason = String(reason || '').trim();
+      payment.refundRequestedAt = now;
+      payment.verificationHistory.push({
+        action: 'Refund Requested',
+        adminId: req.user._id,
+        adminName: req.user.name,
+        note: `${refundMethod} refund of ₹${payment.refundAmount} requested${reason ? `: ${reason}` : ''}`,
+        at: now,
+      });
+      await payment.save();
+      return res.json({ message: 'Refund request recorded. Mark as completed only after actual refund is processed.', payment });
+    }
+
+    if (action === 'reject') {
+      payment.refundStatus = 'Rejected';
+      payment.refundReason = String(reason || 'Refund request rejected').trim();
+      payment.verificationHistory.push({
+        action: 'Refund Rejected',
+        adminId: req.user._id,
+        adminName: req.user.name,
+        note: payment.refundReason,
+        at: now,
+      });
+      await payment.save();
+      return res.json({ message: 'Refund request rejected.', payment });
+    }
+
+    if (payment.status === 'Refunded' || payment.refundStatus === 'Completed') {
       return res.status(409).json({ message: 'Payment has already been refunded.' });
     }
+
+    const refundAmt = Number(amount || payment.amount);
+    let gatewayRefundId = manualReference ? String(manualReference).trim() : '';
+
+    if (isGateway) {
+      if (
+        process.env.RAZORPAY_KEY_ID &&
+        process.env.RAZORPAY_KEY_SECRET &&
+        !process.env.RAZORPAY_KEY_ID.includes('your_key_id')
+      ) {
+        const rzp = new Razorpay({
+          key_id: process.env.RAZORPAY_KEY_ID,
+          key_secret: process.env.RAZORPAY_KEY_SECRET,
+        });
+        const gwRes = await rzp.payments.refund(payment.razorpayPaymentId, {
+          amount: Math.round(refundAmt * 100),
+          notes: { reason: reason || 'Admin initiated refund' },
+        });
+        gatewayRefundId = gwRes.id;
+      } else if (!gatewayRefundId) {
+        return res.status(400).json({
+          message: 'Razorpay credentials not configured for automatic gateway refund. Provide a manual refund reference if refunded via dashboard.',
+        });
+      }
+    }
+
     payment.status = 'Refunded';
-    payment.refundAmount = req.body.amount || payment.amount;
-    payment.refundId = `REF-${Date.now().toString().slice(-6)}`;
+    payment.refundStatus = 'Completed';
+    payment.refundMethod = refundMethod;
+    payment.refundAmount = refundAmt;
+    payment.refundReason = String(reason || payment.refundReason || '').trim();
+    payment.refundProcessedAt = now;
+    payment.refundProcessedBy = req.user._id;
+    payment.refundProcessedByName = req.user.name;
+    payment.refundId = gatewayRefundId || `MAN-REF-${Date.now().toString().slice(-6)}`;
+    payment.verificationHistory.push({
+      action: 'Refund Completed',
+      adminId: req.user._id,
+      adminName: req.user.name,
+      note: `${refundMethod} refund of ₹${refundAmt} completed (Ref: ${payment.refundId})`,
+      at: now,
+    });
     await payment.save();
+
     if (payment.order) {
       const updatedOrder = await Order.findByIdAndUpdate(
         payment.order,
@@ -1135,7 +1248,7 @@ router.post('/payments/:id/refund', protect, authorize('admin'), async (req, res
         if (updatedOrder.user) io.to(`user:${updatedOrder.user}`).emit('order:updated', updatedOrder);
       }
     }
-    res.json(payment);
+    res.json({ message: `${refundMethod} refund completed.`, payment });
   } catch (err) {
     next(err);
   }
@@ -1156,6 +1269,10 @@ router.get('/staff', protect, authorize('admin', 'staff'), async (req, res, next
       .sort({ createdAt: -1 })
       .lean();
 
+    const todayKey = nowIST.toISOString().split('T')[0];
+    const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const todayWeekday = WEEKDAYS[nowIST.getUTCDay()];
+
     const enriched = staffList.map((s) => {
       const payments = Array.isArray(s.salaryPayments) ? s.salaryPayments : [];
       const monthPayments = payments.filter((p) => p.month === targetMonthKey);
@@ -1163,6 +1280,18 @@ router.get('/staff', protect, authorize('admin', 'staff'), async (req, res, next
       const monthlySalary = Number(s.monthlySalary || 0);
       const remainingForMonth = Math.max(0, monthlySalary - paidForMonth);
       const totalPaidAllTime = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+
+      const leaves = Array.isArray(s.leaves) ? s.leaves : [];
+      const activeLeaveToday = leaves.find(
+        (l) => l.status === 'Approved' && l.startDate <= todayKey && l.endDate >= todayKey
+      );
+      const isWeeklyRestToday = s.weeklyRestDay && s.weeklyRestDay !== 'None' && s.weeklyRestDay === todayWeekday;
+
+      let liveStatus = 'Available';
+      if (s.isActive === false) liveStatus = 'Disabled';
+      else if (activeLeaveToday) liveStatus = 'On Leave';
+      else if (isWeeklyRestToday) liveStatus = 'Weekly Rest';
+      else if (s.isOnDuty === false) liveStatus = 'Off Duty';
 
       return {
         ...s,
@@ -1174,6 +1303,12 @@ router.get('/staff', protect, authorize('admin', 'staff'), async (req, res, next
         paidForMonth,
         remainingForMonth,
         totalPaidAllTime,
+        todayKey,
+        todayWeekday,
+        activeLeaveToday: activeLeaveToday || null,
+        isWeeklyRestToday,
+        liveStatus,
+        pendingLeavesCount: leaves.filter((l) => l.status === 'Pending').length,
       };
     });
 
@@ -1335,6 +1470,215 @@ router.delete('/staff/:id', protect, authorize('admin'), async (req, res, next) 
   }
 });
 
+// ADMIN/STAFF: Toggle On Duty / Off Duty (updates immediately + logs attendance)
+router.patch('/staff/:id/duty', protect, authorize('admin', 'staff'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const nextDuty = req.body.isOnDuty !== undefined ? Boolean(req.body.isOnDuty) : !staff.isOnDuty;
+    staff.isOnDuty = nextDuty;
+
+    const todayKey = toIST(new Date()).toISOString().split('T')[0];
+    const attStatus = nextDuty ? 'Present' : 'Off Duty';
+    const existingIdx = (staff.attendanceHistory || []).findIndex((a) => a.date === todayKey);
+    const entry = {
+      date: todayKey,
+      status: attStatus,
+      note: req.body.note || `Marked ${attStatus}`,
+      updatedBy: req.user._id,
+      updatedByName: req.user.name,
+      updatedAt: new Date(),
+    };
+    if (existingIdx >= 0) staff.attendanceHistory[existingIdx] = entry;
+    else staff.attendanceHistory.push(entry);
+
+    await staff.save();
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Enable / Disable staff account WITHOUT deleting attendance or leave history
+router.patch('/staff/:id/toggle-active', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const nextActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : !staff.isActive;
+    staff.isActive = nextActive;
+    if (!nextActive) staff.isOnDuty = false;
+    await staff.save();
+
+    if (staff.user) {
+      await User.findByIdAndUpdate(staff.user, {
+        isActive: nextActive,
+        ...(!nextActive ? { $inc: { tokenVersion: 1 } } : {}),
+      });
+    }
+
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.json({
+      message: `Staff account ${nextActive ? 'enabled' : 'disabled'}. Attendance and leave history preserved.`,
+      staff,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Assign weekly rest day
+router.patch('/staff/:id/rest-day', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const { weeklyRestDay } = req.body;
+    const VALID = ['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    if (!VALID.includes(weeklyRestDay)) {
+      return res.status(400).json({ message: 'Invalid weekly rest day' });
+    }
+    const staff = await Staff.findByIdAndUpdate(
+      req.params.id,
+      { weeklyRestDay },
+      { new: true }
+    );
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN/STAFF: Add staff leave request
+router.post('/staff/:id/leaves', protect, authorize('admin', 'staff'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const { startDate, endDate, reason, status } = req.body;
+    if (!startDate || !endDate || !String(reason || '').trim()) {
+      return res.status(400).json({ message: 'Start date, end date, and reason are required.' });
+    }
+    if (endDate < startDate) {
+      return res.status(400).json({ message: 'End date cannot be before start date.' });
+    }
+
+    const leaveStatus = req.user.role === 'admin' && ['Pending', 'Approved', 'Rejected'].includes(status) ? status : 'Pending';
+    staff.leaves.push({
+      startDate,
+      endDate,
+      reason: String(reason).trim(),
+      status: leaveStatus,
+      ...(leaveStatus !== 'Pending'
+        ? { reviewedBy: req.user._id, reviewedByName: req.user.name, reviewedAt: new Date() }
+        : {}),
+    });
+
+    const todayKey = toIST(new Date()).toISOString().split('T')[0];
+    if (leaveStatus === 'Approved' && startDate <= todayKey && endDate >= todayKey) {
+      staff.isOnDuty = false;
+      staff.attendanceHistory.push({
+        date: todayKey,
+        status: 'On Leave',
+        note: `Approved leave: ${String(reason).trim()}`,
+        updatedBy: req.user._id,
+        updatedByName: req.user.name,
+        updatedAt: new Date(),
+      });
+    }
+
+    await staff.save();
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.status(201).json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Approve or Reject staff leave request
+router.patch('/staff/:id/leaves/:leaveId', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const leave = staff.leaves.id(req.params.leaveId);
+    if (!leave) return res.status(404).json({ message: 'Leave request not found' });
+
+    const { status, adminNote = '' } = req.body;
+    if (!['Approved', 'Rejected', 'Pending'].includes(status)) {
+      return res.status(400).json({ message: 'Invalid leave status' });
+    }
+
+    leave.status = status;
+    leave.adminNote = String(adminNote || '').trim();
+    leave.reviewedBy = req.user._id;
+    leave.reviewedByName = req.user.name;
+    leave.reviewedAt = new Date();
+
+    const todayKey = toIST(new Date()).toISOString().split('T')[0];
+    if (status === 'Approved' && leave.startDate <= todayKey && leave.endDate >= todayKey) {
+      staff.isOnDuty = false;
+      staff.attendanceHistory.push({
+        date: todayKey,
+        status: 'On Leave',
+        note: `Leave approved: ${leave.reason}`,
+        updatedBy: req.user._id,
+        updatedByName: req.user.name,
+        updatedAt: new Date(),
+      });
+    }
+
+    await staff.save();
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ADMIN: Record staff attendance entry
+router.post('/staff/:id/attendance', protect, authorize('admin'), async (req, res, next) => {
+  try {
+    const staff = await Staff.findById(req.params.id);
+    if (!staff) return res.status(404).json({ message: 'Staff member not found' });
+
+    const { date, status, note = '' } = req.body;
+    if (!date || !['Present', 'Absent', 'On Leave', 'Off Duty', 'Weekly Rest'].includes(status)) {
+      return res.status(400).json({ message: 'Valid date and attendance status are required.' });
+    }
+
+    const idx = (staff.attendanceHistory || []).findIndex((a) => a.date === date);
+    const entry = {
+      date,
+      status,
+      note: String(note || '').trim(),
+      updatedBy: req.user._id,
+      updatedByName: req.user.name,
+      updatedAt: new Date(),
+    };
+    if (idx >= 0) staff.attendanceHistory[idx] = entry;
+    else staff.attendanceHistory.push(entry);
+
+    const todayKey = toIST(new Date()).toISOString().split('T')[0];
+    if (date === todayKey) {
+      staff.isOnDuty = status === 'Present';
+    }
+
+    await staff.save();
+    const io = req.app.get('io');
+    if (io) io.to('role:admin').emit('staff:updated', staff);
+    res.json(staff);
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.post('/staff/:id/tasks', protect, authorize('admin'), async (req, res, next) => {
   try {
     const staff = await Staff.findById(req.params.id);
@@ -1361,20 +1705,22 @@ router.patch('/staff/:staffId/tasks/:taskId', protect, authorize('admin', 'staff
   }
 });
 
-// ADMIN GUARDRAIL: Prevent anyone (especially Manager) from deleting primary owner/Admin
-router.delete('/users/:id', protect, authorize('admin'), async (req, res, next) => {
+// ADMIN: Permanently delete customer account (anonymizes orders/bookings, preserves payments & audit)
+const handlePermanentDeleteUser = async (req, res, next) => {
   try {
-    const target = await User.findById(req.params.id);
-    if (!target) return res.status(404).json({ message: 'User not found' });
-    if (target.isPrimaryOwner || target.role === 'admin') {
-      return res.status(403).json({ message: 'Primary Admin/Owner account cannot be deleted' });
-    }
-    await User.findByIdAndDelete(req.params.id);
-    res.json({ message: 'User deleted' });
+    const result = await permanentlyDeleteCustomerAccount(req.params.id, {
+      deletedBy: 'admin',
+      actorName: req.user.name,
+    });
+    res.json({ message: 'Customer account permanently deleted and historical records anonymized.', ...result });
   } catch (err) {
+    if (err.statusCode) return res.status(err.statusCode).json({ message: err.message });
     next(err);
   }
-});
+};
+
+router.delete('/users/:id', protect, authorize('admin'), handlePermanentDeleteUser);
+router.delete('/customers/:id', protect, authorize('admin'), handlePermanentDeleteUser);
 
 // ADMIN ONLY: Update UPI QR Payment Settings
 router.post('/payment-settings/qr', protect, authorize('admin'), upload.single('qrCode'), async (req, res, next) => {
@@ -1461,7 +1807,7 @@ router.get('/qr-payments', protect, authorize('admin'), async (req, res, next) =
 // ADMIN ONLY: Verify a QR / UPI payment after confirming actual bank/UPI receipt
 router.post('/qr-payments/:orderId/verify', protect, authorize('admin'), async (req, res, next) => {
   try {
-    const { confirmedActualTransaction } = req.body;
+    const { confirmedActualTransaction, verificationNotes = '' } = req.body;
     if (!confirmedActualTransaction) {
       return res.status(400).json({
         message: 'Please confirm that you have verified the actual transaction in the restaurant bank/UPI account.',
@@ -1502,12 +1848,13 @@ router.post('/qr-payments/:orderId/verify', protect, authorize('admin'), async (
         verifiedByName: req.user.name,
         verifiedAt: now,
         rejectionReason: '',
+        ...(verificationNotes ? { verificationNotes: String(verificationNotes).trim() } : {}),
         $push: {
           verificationHistory: {
             action: 'Verified',
             adminId: req.user._id,
             adminName: req.user.name,
-            note: 'Payment verified against bank/UPI account',
+            note: verificationNotes ? String(verificationNotes).trim() : 'Payment verified against bank/UPI account',
             at: now,
           },
         },

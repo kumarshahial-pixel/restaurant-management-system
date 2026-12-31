@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Calendar, QrCode, XCircle, PlusCircle } from 'lucide-react';
+import { Calendar, QrCode, XCircle, PlusCircle, Download } from 'lucide-react';
 import api from '../api/axios';
 import { useSocket } from '../context/SocketContext';
 
@@ -93,7 +93,28 @@ export default function MyBookings() {
               {b.occasion !== 'Regular Dining' && (
                 <p className="text-xs text-orange-500 font-semibold">Occasion: {b.occasion} ({b.specialPackage})</p>
               )}
-              <div className="flex gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const resp = await api.get(`/reservations/${b._id}/pdf`, { responseType: 'blob' });
+                      const url = window.URL.createObjectURL(new Blob([resp.data], { type: 'application/pdf' }));
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `ChilliExpress-Booking-${b.bookingId}.pdf`;
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.URL.revokeObjectURL(url);
+                    } catch {
+                      addToast('Error', 'Unable to download booking PDF.', 'error');
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#B91C1C] text-[#FACC15] text-xs font-bold flex items-center gap-1.5 hover:bg-red-700"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download PDF
+                </button>
                 {b.qrCodeDataUrl && (
                   <button onClick={() => setQrModal(b)} className="px-3.5 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-800 text-white text-xs font-bold flex items-center gap-1.5">
                     <QrCode className="w-3.5 h-3.5" /> Show QR

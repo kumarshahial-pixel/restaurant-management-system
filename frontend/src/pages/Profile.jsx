@@ -13,6 +13,7 @@ import {
   Bell,
   CheckCheck,
   IdCard,
+  Trash2,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
@@ -31,6 +32,25 @@ export default function Profile() {
   const [myCoupons, setMyCoupons] = useState([]);
   const [notifications, setNotifications] = useState([]);
   const [activeSection, setActiveSection] = useState(() => searchParams.get('tab') || 'profile');
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const handleSelfDelete = async (e) => {
+    e.preventDefault();
+    if (!deletePassword) return;
+    setDeletingAccount(true);
+    try {
+      await api.delete('/auth/me', { data: { password: deletePassword } });
+      addToast('Account Deleted', 'Your account has been permanently deleted.', 'info');
+      logout();
+      navigate('/login');
+    } catch (err) {
+      addToast('Deletion Failed', err.response?.data?.message || 'Could not delete account.', 'error');
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
@@ -249,6 +269,15 @@ export default function Profile() {
               >
                 <Headphones className="w-4 h-4 text-red-600" /> Customer Support
               </Link>
+              {user.role !== 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteModal(true)}
+                  className="px-4 py-2.5 rounded-xl border border-red-500/40 text-red-600 hover:bg-red-600 hover:text-white text-sm font-bold inline-flex items-center gap-2 transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" /> Delete My Account
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -394,6 +423,51 @@ export default function Profile() {
           </div>
         )}
       </div>
+
+      {showDeleteModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => !deletingAccount && setShowDeleteModal(false)}>
+          <form
+            onSubmit={handleSelfDelete}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#231510] border-2 border-red-500/40 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-extrabold text-lg text-red-600 flex items-center gap-2">
+              <Trash2 className="w-5 h-5" /> Permanently Delete Your Account?
+            </h3>
+            <p className="text-xs sm:text-sm text-[#4B362E] dark:text-zinc-300 leading-relaxed">
+              This action is permanent and cannot be undone. Your personal data will be erased, existing sessions will be invalidated, and past orders/bookings will be anonymized for financial audit compliance.
+            </p>
+            <div>
+              <label className="text-xs font-bold block mb-1">Confirm Current Password</label>
+              <input
+                type="password"
+                required
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                placeholder="Enter your password"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-sm"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={() => setShowDeleteModal(false)}
+                className="flex-1 py-2.5 rounded-xl border border-[#EAD8C8] dark:border-zinc-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={deletingAccount}
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-60"
+              >
+                {deletingAccount ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -9,8 +9,7 @@ import {
   Flame,
   Sparkles,
   CalendarCheck,
-  Armchair,
-  Trees,
+  Table2,
   Lock,
   ShoppingBag,
   CreditCard,
@@ -55,6 +54,7 @@ import AdminReservations from '../components/AdminReservations';
 import AdminStaffManagement from '../components/AdminStaffManagement';
 import AdminBlockedCustomers from '../components/AdminBlockedCustomers';
 import AdminPaymentManagement from '../components/AdminPaymentManagement';
+import AdminTableManagement from '../components/AdminTableManagement';
 import Logo from '../components/Logo';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -72,9 +72,7 @@ const SIDEBAR_ITEMS = [
   { id: 'non-veg-menu', label: 'Non-Veg Menu', icon: Flame },
   { id: 'daily-menu', label: 'Daily Menu', icon: Sparkles },
   { id: 'reservations', label: 'Table Reservations', icon: CalendarCheck },
-  { id: 'indoor-tables', label: 'Indoor Tables', icon: Armchair },
-  { id: 'outdoor-tables', label: 'Outdoor Tables', icon: Trees },
-  { id: 'private-cabins', label: 'Private Cabins', icon: Lock },
+  { id: 'table-management', label: 'Table Management', icon: Table2 },
   { id: 'orders', label: 'All Orders', icon: ShoppingBag },
   { id: 'payments', label: 'Payment Management', icon: CreditCard },
   { id: 'support-tickets', label: 'Support Tickets', icon: Headphones },
@@ -722,9 +720,9 @@ export default function AdminDashboard() {
           )}
 
           {tab === 'daily-menu' && <DailyMenuManager />}
-          {tab === 'indoor-tables' && renderTablesByArea('Indoor Dining')}
-          {tab === 'outdoor-tables' && renderTablesByArea('Outdoor Dining')}
-          {tab === 'private-cabins' && renderTablesByArea('Private Cabin')}
+          {tab === 'table-management' && (
+            <AdminTableManagement tables={tables} reservations={reservations} onRefresh={loadAll} />
+          )}
 
           {tab === 'reservations' && (
             <AdminReservations reservations={reservations} tables={tables} onRefresh={loadAll} />

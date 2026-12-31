@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, Clock, Users, Sparkles, CheckCircle2 } from 'lucide-react';
+import { Calendar, Clock, Users, Sparkles, CheckCircle2, Download } from 'lucide-react';
 import api from '../api/axios';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -183,6 +183,27 @@ export default function TableReservation() {
           )}
         </div>
         <div className="flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const resp = await api.get(`/reservations/${confirmed._id}/pdf`, { responseType: 'blob' });
+                const url = window.URL.createObjectURL(new Blob([resp.data], { type: 'application/pdf' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `ChilliExpress-Booking-${confirmed.bookingId}.pdf`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                window.URL.revokeObjectURL(url);
+              } catch {
+                addToast('Error', 'Unable to download booking PDF right now.', 'error');
+              }
+            }}
+            className="px-5 py-2.5 rounded-xl bg-[#2D1B14] text-[#FACC15] text-sm font-extrabold inline-flex items-center gap-2 hover:bg-red-700"
+          >
+            <Download className="w-4 h-4" /> Download Booking PDF ({confirmed.status === 'Confirmed' ? 'Confirmed' : 'Pending'})
+          </button>
           <button
             type="button"
             onClick={() => navigate('/my-bookings')}

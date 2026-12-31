@@ -23,7 +23,27 @@ export default function CustomerRegister() {
   const [sendingOtp, setSendingOtp] = useState(false);
 
   const [error, setError] = useState('');
+  const [phoneError, setPhoneError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const checkPhoneAvailability = async (val) => {
+    const cleaned = String(val || '').replace(/\s+/g, '');
+    if (!/^(\+91|91|0)?[6-9]\d{9}$/.test(cleaned)) {
+      setPhoneError('');
+      return true;
+    }
+    try {
+      const { data } = await api.get('/auth/check-phone', { params: { phone: cleaned } });
+      if (!data.available) {
+        setPhoneError(data.message || 'This mobile number is already registered.');
+        return false;
+      }
+      setPhoneError('');
+      return true;
+    } catch {
+      return true;
+    }
+  };
 
   const { register } = useAuth();
   const { addToast } = useSocket();
@@ -44,8 +64,12 @@ export default function CustomerRegister() {
       setError('Please enter a valid email address.');
       return false;
     }
-    if (!/^(\+91)?[6-9]\d{9}$/.test(phone.replace(/\s+/g, ''))) {
+    if (!/^(\+91|91|0)?[6-9]\d{9}$/.test(phone.replace(/\s+/g, ''))) {
       setError('Please enter a valid 10-digit Indian mobile number.');
+      return false;
+    }
+    if (phoneError) {
+      setError(phoneError);
       return false;
     }
     if (password.length < 6) {
@@ -195,11 +219,16 @@ export default function CustomerRegister() {
                 required
                 disabled={otpSent}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  if (phoneError) setPhoneError('');
+                }}
+                onBlur={() => checkPhoneAvailability(phone)}
                 placeholder="10-digit mobile number (e.g. 9876543210)"
                 className="w-full pl-12 pr-4 py-3.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#E6D5C8] dark:border-zinc-700 text-base text-[#2D1B14] dark:text-white placeholder:text-base placeholder:text-[#9A7B6D] outline-none focus:border-red-600 focus:ring-4 focus:ring-red-600/15 transition-all disabled:opacity-65"
               />
             </div>
+            {phoneError && <p className="mt-1 text-xs font-bold text-red-600">{phoneError}</p>}
           </div>
 
           <div>

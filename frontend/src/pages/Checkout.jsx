@@ -96,6 +96,8 @@ export default function Checkout() {
   const [settings, setSettings] = useState({ gstPercent: 0, deliveryCharge: 40, upiPayment: {} });
   const [paymentScreenshot, setPaymentScreenshot] = useState(null);
   const [screenshotPreview, setScreenshotPreview] = useState('');
+  const [utrNumber, setUtrNumber] = useState('');
+  const [clientPaymentRef] = useState(() => `CE-PAY-${Date.now().toString().slice(-6)}`);
 
   const [activeUpiSession, setActiveUpiSession] = useState(null); // { order, upiPayment }
   const [selectedUpiApp, setSelectedUpiApp] = useState('');
@@ -421,52 +423,43 @@ export default function Checkout() {
     setLoading(true);
     try {
       const isCod = paymentMethod === 'COD';
-      const { data } = await api.post('/orders', {
-        items: cartItems,
-        orderType,
-        tableNumber: tbl,
-        deliveryAddress: address,
-        couponCode: couponDiscount > 0 ? couponCode : '',
-        loyaltyPointsToRedeem: pointsDiscount,
-        paymentMethod,
-        specialInstructions: instructions,
-        customerName,
-        customerPhone: cleanPhone,
-        captchaId: captcha.captchaId,
-        captchaInput: captchaInput.trim(),
-        submitOrder: isCod,
-        ...(isCod ? { idempotencyKey } : {}),
-        ...(pendingOrderId ? { existingOrderId: pendingOrderId } : {}),
+      const formData = new FormData();
+      formData.append('items', JSON.stringify(cartItems));
+      formData.append('orderType', orderType);
+      formData.append('tableNumber', tbl);
+      formData.append('deliveryAddress', JSON.stringify(address));
+      formData.append('couponCode', couponDiscount > 0 ? couponCode : '');
+      formData.append('loyaltyPointsToRedeem', String(pointsDiscount));
+      formData.append('paymentMethod', paymentMethod);
+      formData.append('specialInstructions', instructions);
+      formData.append('customerName', customerName);
+      formData.append('customerPhone', cleanPhone);
+      formData.append('captchaId', captcha.captchaId);
+      formData.append('captchaInput', captchaInput.trim());
+      formData.append('submitOrder', 'true');
+      formData.append('idempotencyKey', idempotencyKey);
+      if (!isCod) {
+        if (utrNumber.trim()) formData.append('utrNumber', utrNumber.trim());
+        if (selectedUpiApp) formData.append('upiAppSelected', selectedUpiApp);
+        if (paymentScreenshot) formData.append('paymentScreenshot', paymentScreenshot);
+      }
+
+      const { data } = await api.post('/orders', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
       });
 
-      if (data.alreadyPaid) {
-        clearCart();
-        sessionStorage.removeItem(DRAFT_KEY);
-        setPendingOrderId('');
-        addToast('Payment Already Completed', `Order ${data.order.orderNumber} is already paid.`, 'success');
-        navigate(`/order-confirmation/${data.order._id}`, { replace: true });
-        return;
-      }
-
-      if (isCod) {
-        clearCart();
-        sessionStorage.removeItem(DRAFT_KEY);
-        setPendingOrderId('');
-        await fetchMe();
-        addToast('Order Confirmed!', `Order ${data.order.orderNumber} placed via COD.`, 'success');
-        navigate(`/order-confirmation/${data.order._id}`, { replace: true });
-        return;
-      }
-
-      // UPI or QR Draft: preserve cart & draft so customer can safely navigate Back to edit without notifying Admin
-      setPendingOrderId(data.order._id);
-      setActiveUpiSession({ order: data.order, upiPayment: data.upiPayment });
-      navigate(`/checkout?step=payment&orderId=${data.order._id}`);
+      clearCart();
+      sessionStorage.removeItem(DRAFT_KEY);
+      setPendingOrderId('');
+      await fetchMe();
       addToast(
-        'Review & Complete UPI Payment',
-        `Scan QR or pay ₹${data.order.totalAmount}, then click Confirm Order to submit.`,
-        'info'
+        'Order Confirmed!',
+        isCod
+          ? `Order ${data.order.orderNumber} placed via COD.`
+          : `Order ${data.order.orderNumber} placed! Payment status: Pending Verification.`,
+        'success'
       );
+      navigate(`/order-confirmation/${data.order._id}`, { replace: true });
     } catch (err) {
       setError(err.response?.data?.message || 'Could not place order');
       loadCaptcha();
@@ -1078,7 +1071,7 @@ export default function Checkout() {
             )}
           </div>
 
-          {/* 3. Payment Method (UPI, Admin QR, COD — Razorpay hidden from customer UI) */}
+          {/* 3. Payment Method (Google Pay / QR, Pay Using UPI App, COD) */}
           <div className="p-6 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-4 shadow-sm">
             <h2 className="font-extrabold text-lg text-[#2D1B14] dark:text-white">3. Payment Method</h2>
             {!((settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId)) && (
@@ -1086,32 +1079,49 @@ export default function Checkout() {
                 UPI QR payment is currently unavailable. Please choose Cash on Delivery.
               </div>
             )}
-            <div className="grid sm:grid-cols-2 gap-3.5">
+            <div className="grid sm:grid-cols-3 gap-3">
               {(settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('UPI')}
-                  className={`p-4 rounded-2xl border-2 text-left flex items-start gap-3 transition-all ${
-                    paymentMethod === 'UPI' || paymentMethod === 'QR'
-                      ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-md ring-2 ring-red-600/20'
-                      : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-red-400'
-                  }`}
-                >
-                  <div className="w-10 h-10 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
-                    <QrCode className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <p className="font-extrabold text-sm">UPI / QR Payment</p>
-                      <span className="px-2 py-0.5 rounded-full bg-[#FACC15] text-[#2D1B14] text-[10px] font-extrabold">
-                        GPay / PhonePe / Paytm
-                      </span>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('QR')}
+                    className={`p-4 rounded-2xl border-2 text-left flex items-start gap-3 transition-all ${
+                      paymentMethod === 'QR'
+                        ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-md ring-2 ring-red-600/20'
+                        : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-red-400'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-red-600 text-white flex items-center justify-center shrink-0">
+                      <QrCode className="w-5 h-5" />
                     </div>
-                    <p className="text-xs text-[#6B4F43] dark:text-zinc-400 mt-1">
-                      Scan official Chilli Express QR or pay via UPI app • ₹{grandTotal}
-                    </p>
-                  </div>
-                </button>
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-sm">Google Pay / QR Payment</p>
+                      <p className="text-[11px] text-[#6B4F43] dark:text-zinc-400 mt-1">
+                        Scan restaurant QR &amp; enter UTR • ₹{grandTotal}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('UPI')}
+                    className={`p-4 rounded-2xl border-2 text-left flex items-start gap-3 transition-all ${
+                      paymentMethod === 'UPI'
+                        ? 'border-red-600 bg-red-50 dark:bg-red-950/30 shadow-md ring-2 ring-red-600/20'
+                        : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-red-400'
+                    }`}
+                  >
+                    <div className="w-9 h-9 rounded-xl bg-[#2D1B14] text-[#FACC15] flex items-center justify-center shrink-0">
+                      <Smartphone className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-extrabold text-sm">Pay Using UPI App</p>
+                      <p className="text-[11px] text-[#6B4F43] dark:text-zinc-400 mt-1">
+                        GPay, PhonePe, BHIM &amp; others • ₹{grandTotal}
+                      </p>
+                    </div>
+                  </button>
+                </>
               )}
 
               <button
@@ -1123,13 +1133,13 @@ export default function Checkout() {
                     : 'border-[#EAD8C8] dark:border-zinc-700 hover:border-emerald-400'
                 }`}
               >
-                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                   <Banknote className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="font-extrabold text-sm">Cash on Delivery (COD)</p>
-                  <p className="text-xs text-[#6B4F43] dark:text-zinc-400 mt-1">
-                    Pay ₹{grandTotal} in cash when your order arrives or at pickup
+                  <p className="font-extrabold text-sm">Cash on Delivery</p>
+                  <p className="text-[11px] text-[#6B4F43] dark:text-zinc-400 mt-1">
+                    Pay ₹{grandTotal} on arrival
                   </p>
                 </div>
               </button>
@@ -1144,18 +1154,125 @@ export default function Checkout() {
               </div>
             )}
 
-            {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (
-              <div className="p-4 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#FACC15]/60 text-xs space-y-1.5">
-                <p className="font-extrabold text-[#2D1B14] dark:text-[#FACC15]">
-                  {paymentMethod === 'UPI'
-                    ? 'Mobile UPI App & Official Restaurant QR Ready'
-                    : 'Official Restaurant UPI QR Code'}
-                </p>
-                <p className="text-[#4B362E] dark:text-zinc-300">
-                  Click <strong>Proceed to Pay ₹{grandTotal}</strong> below to generate your unique order reference, scan the official Chilli Express UPI QR code (or launch GPay / PhonePe / Paytm / BHIM), and optionally upload your payment screenshot.
-                </p>
-              </div>
-            )}
+            {(paymentMethod === 'UPI' || paymentMethod === 'QR') && (settings?.upiPayment?.isEnabled ?? true) && Boolean(settings?.upiPayment?.qrCodeUrl) && Boolean(settings?.upiPayment?.upiId) && (() => {
+              const upiParams = new URLSearchParams({
+                pa: settings.upiPayment.upiId,
+                pn: settings.upiPayment.merchantName || 'Chilli Express',
+                tr: clientPaymentRef,
+                tn: `Chilli Express Order ${clientPaymentRef}`,
+                am: Number(grandTotal).toFixed(2),
+                cu: 'INR',
+              }).toString();
+              const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+              const upiApps = [
+                { id: 'Google Pay', label: 'Google Pay', color: 'bg-blue-600 hover:bg-blue-700', link: `tez://upi/pay?${upiParams}` },
+                { id: 'PhonePe', label: 'PhonePe', color: 'bg-purple-700 hover:bg-purple-800', link: `phonepe://pay?${upiParams}` },
+                { id: 'BHIM UPI', label: 'BHIM', color: 'bg-orange-600 hover:bg-orange-700', link: `bhim://pay?${upiParams}` },
+                { id: 'Other UPI', label: 'Other UPI Apps', color: 'bg-[#2D1B14] hover:bg-red-700', link: `upi://pay?${upiParams}` },
+              ];
+
+              return (
+                <div className="p-5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border-2 border-[#FACC15]/70 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAD8C8] dark:border-zinc-800 pb-3">
+                    <div>
+                      <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-extrabold uppercase">
+                        Pending Verification Until Admin Approves
+                      </span>
+                      <h3 className="font-extrabold text-base mt-1">
+                        {paymentMethod === 'UPI' ? 'Pay Using UPI App' : 'Google Pay / Official Restaurant QR'}
+                      </h3>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[11px] text-zinc-500 block font-bold">Payable Amount</span>
+                      <span className="text-2xl font-extrabold text-red-600">₹{grandTotal}</span>
+                    </div>
+                  </div>
+
+                  {paymentMethod === 'UPI' && (
+                    <div className="space-y-2.5">
+                      <p className="text-xs font-bold text-[#4B362E] dark:text-zinc-300">
+                        {isMobile
+                          ? 'Tap your installed UPI app below to pay. If the app does not open, scan the QR code fallback below.'
+                          : 'Desktop detected — UPI app deep-links work on mobile devices. Please scan the QR code below using any UPI app.'}
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {upiApps.map((app) => (
+                          <button
+                            key={app.id}
+                            type="button"
+                            onClick={() => handleLaunchUpiApp(app.id, app.link)}
+                            className={`px-3 py-2.5 rounded-xl text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow ${app.color} ${
+                              selectedUpiApp === app.id ? 'ring-2 ring-[#FACC15]' : ''
+                            }`}
+                          >
+                            <Smartphone className="w-3.5 h-3.5" /> {app.label}
+                          </button>
+                        ))}
+                      </div>
+                      {upiLaunchNote && (
+                        <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">{upiLaunchNote}</p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid sm:grid-cols-2 gap-4 items-center">
+                    <div className="text-center p-4 rounded-2xl bg-white dark:bg-zinc-950 border border-[#EAD8C8] dark:border-zinc-800 space-y-2">
+                      <img
+                        src={resolveMediaUrl(settings.upiPayment.qrCodeUrl)}
+                        alt="Chilli Express Official UPI QR"
+                        className="w-44 h-44 mx-auto object-contain rounded-xl border p-1.5 bg-white"
+                      />
+                      <div className="text-xs font-mono font-bold text-[#2D1B14] dark:text-[#FACC15] flex items-center justify-center gap-1.5">
+                        <span>{settings.upiPayment.upiId}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(settings.upiPayment.upiId);
+                            addToast('Copied', 'UPI ID copied to clipboard.', 'success');
+                          }}
+                          className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          title="Copy UPI ID"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-zinc-500">Ref: {clientPaymentRef}</p>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="font-bold block mb-1">UTR / Payment Reference Number</label>
+                        <input
+                          value={utrNumber}
+                          onChange={(e) => setUtrNumber(e.target.value)}
+                          placeholder="Enter 12-digit UTR / Transaction ID"
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-zinc-950 border border-[#EAD8C8] dark:border-zinc-700 font-mono text-xs outline-none focus:border-red-600"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-bold block mb-1">Upload Payment Proof Screenshot (Optional)</label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            setPaymentScreenshot(f);
+                            setScreenshotPreview(f ? URL.createObjectURL(f) : '');
+                          }}
+                          className="w-full text-[11px]"
+                        />
+                        {screenshotPreview && (
+                          <img src={screenshotPreview} alt="Payment Proof Preview" className="mt-2 h-20 rounded-lg border object-contain" />
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#6B4F43] dark:text-zinc-400">
+                        Opening a UPI app or uploading a screenshot does not mark the order as Paid. Your order is placed as <strong>Pending Verification</strong> until Admin verifies receipt.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           {/* 4. Security CAPTCHA Verification */}
@@ -1263,12 +1380,12 @@ export default function Checkout() {
           >
             <ShieldCheck className="w-5 h-5" />
             {loading
-              ? 'Processing...'
+              ? 'Confirming Order...'
               : deliveryBlocked
-              ? 'Minimum Order Not Met'
-              : paymentMethod === 'UPI' || paymentMethod === 'QR'
-              ? `Continue to UPI Payment • ₹${grandTotal}`
-              : `Confirm Order / Place Order • ₹${grandTotal}`}
+              ? !deliveryInfo.isDeliverable
+                ? 'Delivery Unavailable (Max 15 KM)'
+                : 'Minimum Order Not Met'
+              : `FINAL CONFIRM ORDER • ₹${grandTotal}`}
           </button>
         </div>
       </form>

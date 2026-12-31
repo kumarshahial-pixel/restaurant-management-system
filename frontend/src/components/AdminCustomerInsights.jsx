@@ -11,6 +11,7 @@ import {
   XCircle,
   Clock,
   Award,
+  Trash2,
 } from 'lucide-react';
 import {
   BarChart,
@@ -38,6 +39,26 @@ export default function AdminCustomerInsights({ onIssueCouponForCustomer }) {
   const [profileLoading, setProfileLoading] = useState(false);
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleDeleteCustomer = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await api.delete(`/admin/customers/${deleteTarget._id}`);
+      setDeleteTarget(null);
+      if (selectedCustomerId === deleteTarget._id) {
+        setSelectedCustomerId(null);
+        setProfileData(null);
+      }
+      await loadCustomers();
+    } catch (err) {
+      alert(err.response?.data?.message || 'Failed to delete customer account.');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const loadCustomers = async () => {
     setLoading(true);
@@ -282,6 +303,14 @@ export default function AdminCustomerInsights({ onIssueCouponForCustomer }) {
                     <Gift className="w-3.5 h-3.5" /> Coupon
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setDeleteTarget(c)}
+                  className="px-3 py-2 rounded-xl border border-red-500/40 text-red-600 hover:bg-red-600 hover:text-white text-xs font-extrabold inline-flex items-center gap-1 transition-colors"
+                  title="Permanently Delete Customer Account"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete Account
+                </button>
               </div>
             </div>
           ))}
@@ -539,6 +568,45 @@ export default function AdminCustomerInsights({ onIssueCouponForCustomer }) {
                   </div>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4" onClick={() => !deleting && setDeleteTarget(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-[#231510] border-2 border-red-500/40 rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-extrabold text-lg text-red-600 flex items-center gap-2">
+              <Trash2 className="w-5 h-5" /> Permanently Delete Customer?
+            </h3>
+            <p className="text-xs sm:text-sm text-[#4B362E] dark:text-zinc-300 leading-relaxed">
+              You are about to permanently delete <strong>{deleteTarget.name}</strong> ({deleteTarget.customerId || deleteTarget.email}).
+              <br /><br />
+              • Personal account info &amp; login sessions will be permanently erased.<br />
+              • Historical orders &amp; bookings will be anonymized.<br />
+              • Financial payment records &amp; audit logs will be preserved.
+            </p>
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="flex-1 py-2.5 rounded-xl border border-[#EAD8C8] dark:border-zinc-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={handleDeleteCustomer}
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold disabled:opacity-60"
+              >
+                {deleting ? 'Deleting...' : 'Yes, Delete Permanently'}
+              </button>
             </div>
           </div>
         </div>

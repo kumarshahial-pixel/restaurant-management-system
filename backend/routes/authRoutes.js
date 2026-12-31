@@ -8,11 +8,13 @@ const LoyaltyPoints = require('../models/LoyaltyPoints');
 const { protect } = require('../middleware/authMiddleware');
 const { sendOtpEmail } = require('../utils/emailService');
 const { generateNextCustomerId } = require('../utils/customerId');
+const { normalizeIndianPhone } = require('../utils/phone');
+const { permanentlyDeleteCustomerAccount } = require('../utils/accountDeletion');
 
 const router = express.Router();
 
-const generateToken = (id) =>
-  jwt.sign({ id }, process.env.JWT_SECRET || 'dev_chilli_express_secret', {
+const generateToken = (id, tokenVersion = 0) =>
+  jwt.sign({ id, tv: tokenVersion }, process.env.JWT_SECRET || 'dev_chilli_express_secret', {
     expiresIn: process.env.JWT_EXPIRE || '7d',
   });
 
@@ -29,6 +31,28 @@ const safeEqualHex = (a, b) => {
   return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
 };
 
+// GET /api/auth/check-phone?phone=... (Frontend instant duplicate check)
+router.get('/check-phone', async (req, res, next) => {
+  try {
+    const normalized = normalizeIndianPhone(req.query.phone);
+    if (!normalized) {
+      return res.status(400).json({ valid: false, available: false, message: 'Enter a valid 10-digit Indian mobile number.' });
+    }
+    const existing = await User.findOne({ phone: normalized }).select('_id');
+    if (existing) {
+      return res.json({
+        valid: true,
+        available: false,
+        normalizedPhone: normalized,
+        message: 'This mobile number is already registered with another Chilli Express account.',
+      });
+    }
+    return res.json({ valid: true, available: true, normalizedPhone: normalized });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // POST /api/auth/send-register-otp (Registration Email OTP ONLY)
 router.post('/send-register-otp', otpIpLimiter, async (req, res, next) => {
   try {
@@ -38,15 +62,20 @@ router.post('/send-register-otp', otpIpLimiter, async (req, res, next) => {
       return res.status(400).json({ message: 'Please enter a valid email address.' });
     }
 
+    const normalizedPhone = normalizeIndianPhone(phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
+    }
+
     const existing = await User.findOne({ email: rawEmail });
     if (existing) {
       return res.status(409).json({ message: 'An account with this email already exists.' });
     }
-    if (phone && String(phone).trim()) {
-      const existingPhone = await User.findOne({ phone: String(phone).trim() });
-      if (existingPhone) {
-        return res.status(409).json({ message: 'An account with this mobile number already exists.' });
-      }
+    const existingPhone = await User.findOne({ phone: normalizedPhone });
+    if (existingPhone) {
+      return res.status(409).json({
+        message: 'This mobile number is already registered. One phone number can only have one customer account.',
+      });
     }
 
     const now = Date.now();
@@ -74,6 +103,7 @@ router.post('/send-register-otp', otpIpLimiter, async (req, res, next) => {
     }
 
     const otp = crypto.randomInt(100000, 1000000).toString();
+    otpDoc.phone = normalizedPhone;
     otpDoc.otpHash = sha256(otp);
     otpDoc.expiresAt = new Date(now + 10 * 60 * 1000); // 10 minutes
     otpDoc.attempts = 0;
@@ -103,6 +133,11 @@ router.post('/register', async (req, res, next) => {
     const rawEmail = (email || '').trim().toLowerCase();
     if (!name || !rawEmail || !password) {
       return res.status(400).json({ message: 'Name, email, and password are required' });
+    }
+
+    const normalizedPhone = normalizeIndianPhone(phone);
+    if (!normalizedPhone) {
+      return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
     }
 
     const cleanOtp = String(otp || '').trim();
@@ -138,11 +173,11 @@ router.post('/register', async (req, res, next) => {
     if (existing) {
       return res.status(409).json({ message: 'An account with this email already exists' });
     }
-    if (phone && phone.trim()) {
-      const existingPhone = await User.findOne({ phone: phone.trim() });
-      if (existingPhone) {
-        return res.status(409).json({ message: 'An account with this mobile number already exists' });
-      }
+    const existingPhone = await User.findOne({ phone: normalizedPhone });
+    if (existingPhone) {
+      return res.status(409).json({
+        message: 'This mobile number is already registered. One phone number can only have one customer account.',
+      });
     }
 
     // Consume OTP (single-use)
@@ -170,8 +205,8 @@ router.post('/register', async (req, res, next) => {
 
     const user = await User.create({
       name,
-      email,
-      phone: phone || '',
+      email: rawEmail,
+      phone: normalizedPhone,
       password,
       role: 'customer',
       customerId,
@@ -186,7 +221,7 @@ router.post('/register', async (req, res, next) => {
       description: referredBy ? 'Welcome + Referral Bonus' : 'Welcome Bonus',
     });
 
-    const token = generateToken(user._id);
+    const token = generateToken(user._id, user.tokenVersion || 0);
     res.status(201).json({
       token,
       user: {
@@ -215,8 +250,13 @@ router.post('/login', async (req, res, next) => {
     if (!loginId || !password) {
       return res.status(400).json({ message: 'Email/phone and password are required' });
     }
+    const normalizedLoginPhone = normalizeIndianPhone(loginId);
     const user = await User.findOne({
-      $or: [{ email: loginId.toLowerCase() }, { phone: loginId }],
+      $or: [
+        { email: loginId.toLowerCase() },
+        { phone: loginId },
+        ...(normalizedLoginPhone ? [{ phone: normalizedLoginPhone }] : []),
+      ],
     }).select('+password');
 
     if (!user || !(await user.matchPassword(password))) {
@@ -242,7 +282,7 @@ router.post('/login', async (req, res, next) => {
       await user.save();
     }
 
-    const token = generateToken(user._id);
+    const token = generateToken(user._id, user.tokenVersion || 0);
     res.json({
       token,
       user: {
@@ -286,11 +326,51 @@ router.put('/profile', protect, async (req, res, next) => {
     const { name, phone, address, language } = req.body;
     const user = await User.findById(req.user._id);
     if (name) user.name = name;
-    if (phone !== undefined) user.phone = phone;
+    if (phone !== undefined && String(phone).trim() !== '') {
+      const normalizedPhone = normalizeIndianPhone(phone);
+      if (!normalizedPhone) {
+        return res.status(400).json({ message: 'Please enter a valid 10-digit Indian mobile number.' });
+      }
+      if (normalizedPhone !== user.phone) {
+        const dup = await User.findOne({ phone: normalizedPhone, _id: { $ne: user._id } });
+        if (dup) {
+          return res.status(409).json({
+            message: 'This mobile number is already registered with another account.',
+          });
+        }
+        user.phone = normalizedPhone;
+      }
+    }
     if (address) user.address = { ...user.address, ...address };
     if (language && ['en', 'hi'].includes(language)) user.language = language;
     await user.save();
     res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// DELETE /api/auth/me - Customer self-deletion with password confirmation
+router.delete('/me', protect, async (req, res, next) => {
+  try {
+    const { password } = req.body || {};
+    if (!password) {
+      return res.status(400).json({ message: 'Please enter your current password to confirm account deletion.' });
+    }
+    const user = await User.findById(req.user._id).select('+password');
+    if (!user) return res.status(404).json({ message: 'Account not found' });
+    if (user.isPrimaryOwner || user.role === 'admin') {
+      return res.status(403).json({ message: 'Admin/Owner accounts cannot be self-deleted.' });
+    }
+    const matches = await user.matchPassword(password);
+    if (!matches) {
+      return res.status(401).json({ message: 'Incorrect password. Account deletion cancelled.' });
+    }
+    const result = await permanentlyDeleteCustomerAccount(user._id, {
+      deletedBy: 'customer self-service',
+      actorName: user.name,
+    });
+    res.json({ message: 'Your account has been permanently deleted.', ...result });
   } catch (err) {
     next(err);
   }
@@ -546,6 +626,7 @@ router.post('/reset-password', otpIpLimiter, async (req, res, next) => {
     }
 
     user.password = newPassword; // hashed via pre-save hook
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
     user.resetAuthTokenHash = undefined;
     user.resetAuthTokenExpires = undefined;
     user.resetOtpHash = undefined;

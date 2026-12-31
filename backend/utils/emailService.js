@@ -317,10 +317,99 @@ const sendPaymentStatusEmail = async ({ order, status, reason = '' }) => {
   });
 };
 
+const sendBookingConfirmationEmail = async ({ reservation, pdfBuffer }) => {
+  const safeName = escapeHtml(reservation.guestName || 'Valued Guest');
+  const isConfirmed = ['Confirmed', 'Seated', 'Completed'].includes(reservation.status);
+  const isCancelled = reservation.status === 'Cancelled';
+  const statusLabel = isConfirmed ? 'Confirmed' : isCancelled ? 'Cancelled' : 'Pending Approval';
+  const tableNo = reservation.table?.tableNumber || 'To be assigned';
+
+  const html = `
+    <!DOCTYPE html>
+    <html>
+      <body style="margin:0;padding:0;background-color:#FFF8F0;font-family:'Segoe UI',Arial,sans-serif;color:#2D1B14;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px;">
+          <tr>
+            <td align="center">
+              <table width="100%" style="max-width:600px;background:#FFFFFF;border-radius:18px;overflow:hidden;border:1px solid #EAD8C8;">
+                <tr>
+                  <td style="background:linear-gradient(135deg,#2D1B14 0%,#7F1D1D 60%,#B91C1C 100%);padding:26px 30px;text-align:center;">
+                    <div style="display:inline-block;background:#FACC15;color:#2D1B14;font-weight:800;font-size:11px;letter-spacing:1.4px;padding:4px 12px;border-radius:999px;margin-bottom:8px;">
+                      CHILLI EXPRESS &bull; TABLE RESERVATION
+                    </div>
+                    <h1 style="margin:0;color:#FFFFFF;font-size:22px;font-weight:800;">
+                      Table Booking ${escapeHtml(statusLabel)}
+                    </h1>
+                    <p style="margin:6px 0 0;color:#FDE68A;font-size:12.5px;">
+                      Chilli Express, Daniyawan, Patna &bull; +91 91286 66600
+                    </p>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding:28px 30px;">
+                    <p style="margin:0 0 12px;font-size:15px;">Hello <strong>${safeName}</strong>,</p>
+                    <p style="margin:0 0 18px;font-size:14px;color:#4B362E;line-height:1.5;">
+                      ${
+                        isConfirmed
+                          ? 'Your table reservation at <strong>Chilli Express</strong> is <strong>Confirmed</strong>! Your official booking PDF pass is attached to this email.'
+                          : isCancelled
+                          ? 'Your table reservation at <strong>Chilli Express</strong> has been cancelled.'
+                          : 'Thank you for requesting a table at <strong>Chilli Express</strong>! Your booking is currently <strong>Pending Approval</strong>. You will receive your confirmed booking pass once approved.'
+                      }
+                    </p>
+                    <div style="background:#FFF8F0;border:1px solid #EAD8C8;border-radius:12px;padding:16px 20px;margin-bottom:20px;">
+                      <table width="100%" cellpadding="4" cellspacing="0" style="font-size:13.5px;color:#2D1B14;">
+                        <tr><td><strong>Booking ID:</strong></td><td align="right">${escapeHtml(reservation.bookingId)}</td></tr>
+                        <tr><td><strong>Booking Status:</strong></td><td align="right"><strong>${escapeHtml(statusLabel)}</strong></td></tr>
+                        <tr><td><strong>Date:</strong></td><td align="right">${escapeHtml(reservation.date)}</td></tr>
+                        <tr><td><strong>Time:</strong></td><td align="right">${escapeHtml(reservation.startTime)} - ${escapeHtml(reservation.endTime)}</td></tr>
+                        <tr><td><strong>Table Category:</strong></td><td align="right">${escapeHtml(reservation.diningArea)}</td></tr>
+                        <tr><td><strong>Table / Cabin No.:</strong></td><td align="right">${escapeHtml(tableNo)}</td></tr>
+                        <tr><td><strong>Guests:</strong></td><td align="right">${Number(reservation.guests || 1)}</td></tr>
+                      </table>
+                    </div>
+                    <p style="margin:0;font-size:12.5px;color:#6B4F43;">
+                      <strong>Address:</strong> Chilli Express, Daniyawan, Patna<br/>
+                      <strong>Contact:</strong> +91 91286 66600
+                    </p>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="background:#2D1B14;padding:16px 30px;text-align:center;color:#FDE68A;font-size:12px;">
+                    <strong>Chilli Express</strong> &bull; Daniyawan, Patna &bull; +91 91286 66600
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+    </html>
+  `;
+
+  return sendEmail({
+    to: reservation.guestEmail,
+    subject: `Chilli Express Booking ${statusLabel} - ${reservation.bookingId}`,
+    html,
+    ...(pdfBuffer
+      ? {
+          attachments: [
+            {
+              filename: `ChilliExpress-Booking-${reservation.bookingId}.pdf`,
+              content: pdfBuffer,
+              contentType: 'application/pdf',
+            },
+          ],
+        }
+      : {}),
+  });
+};
+
 module.exports = {
   sendEmail,
   sendOtpEmail,
   sendDeliveryReceiptEmail,
   sendPaymentStatusEmail,
+  sendBookingConfirmationEmail,
   isSmtpConfigured,
 };

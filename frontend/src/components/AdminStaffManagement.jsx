@@ -10,6 +10,10 @@ import {
   History,
   X,
   Power,
+  CalendarOff,
+  CheckCircle2,
+  XCircle,
+  Clock,
 } from 'lucide-react';
 import api from '../api/axios';
 import { useSocket } from '../context/SocketContext';
@@ -52,6 +56,11 @@ export default function AdminStaffManagement() {
   const [editing, setEditing] = useState(null);
   const [payModal, setPayModal] = useState(null);
   const [historyModal, setHistoryModal] = useState(null);
+  const [leaveModal, setLeaveModal] = useState(null);
+  const [attendanceModal, setAttendanceModal] = useState(null);
+  const [statusFilter, setStatusFilter] = useState('All');
+  const [leaveForm, setLeaveForm] = useState({ startDate: todayIST, endDate: todayIST, reason: '', status: 'Approved' });
+  const [attForm, setAttForm] = useState({ date: todayIST, status: 'Present', note: '' });
   const [payForm, setPayForm] = useState({
     month: `${todayIST.slice(0, 4)}-${todayIST.slice(5, 7)}`,
     amount: '',
@@ -81,7 +90,38 @@ export default function AdminStaffManagement() {
     const totalMonthly = active.reduce((s, x) => s + Number(x.monthlySalary || 0), 0);
     const totalPaid = active.reduce((s, x) => s + Number(x.paidForMonth || 0), 0);
     const totalRemaining = active.reduce((s, x) => s + Number(x.remainingForMonth || 0), 0);
-    return { count: staffList.length, activeCount: active.length, totalMonthly, totalPaid, totalRemaining };
+    const availableCount = staffList.filter((s) => s.liveStatus === 'Available').length;
+    const offDutyCount = staffList.filter((s) => s.liveStatus === 'Off Duty').length;
+    const onLeaveCount = staffList.filter((s) => s.liveStatus === 'On Leave').length;
+    const weeklyRestCount = staffList.filter((s) => s.liveStatus === 'Weekly Rest').length;
+    return {
+      count: staffList.length,
+      activeCount: active.length,
+      totalMonthly,
+      totalPaid,
+      totalRemaining,
+      availableCount,
+      offDutyCount,
+      onLeaveCount,
+      weeklyRestCount,
+    };
+  }, [staffList]);
+
+  const filteredStaff = useMemo(() => {
+    if (statusFilter === 'All') return staffList;
+    return staffList.filter((s) => s.liveStatus === statusFilter);
+  }, [staffList, statusFilter]);
+
+  const pendingLeaveQueue = useMemo(() => {
+    const list = [];
+    for (const s of staffList) {
+      for (const l of s.leaves || []) {
+        if (l.status === 'Pending') {
+          list.push({ staffId: s._id, staffName: s.displayName, employeeId: s.employeeId, leave: l });
+        }
+      }
+    }
+    return list;
   }, [staffList]);
 
   const handleCreate = async (e) => {
@@ -171,11 +211,77 @@ export default function AdminStaffManagement() {
 
   const handleToggleActive = async (s) => {
     try {
-      await api.put(`/admin/staff/${s._id}`, { isActive: !(s.isActive !== false) });
-      addToast('Updated', `${s.displayName} ${s.isActive !== false ? 'deactivated' : 'activated'}.`, 'success');
+      const { data } = await api.patch(`/admin/staff/${s._id}/toggle-active`, { isActive: !(s.isActive !== false) });
+      addToast('Updated', data.message || `${s.displayName} updated.`, 'success');
       await loadStaff();
     } catch (err) {
       addToast('Error', err.response?.data?.message || 'Failed to update status.', 'error');
+    }
+  };
+
+  const handleToggleDuty = async (s) => {
+    try {
+      await api.patch(`/admin/staff/${s._id}/duty`, { isOnDuty: !s.isOnDuty });
+      addToast('Duty Status Updated', `${s.displayName} is now ${!s.isOnDuty ? 'On Duty' : 'Off Duty'}.`, 'success');
+      await loadStaff();
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to toggle duty status.', 'error');
+    }
+  };
+
+  const handleRestDayChange = async (s, weeklyRestDay) => {
+    try {
+      await api.patch(`/admin/staff/${s._id}/rest-day`, { weeklyRestDay });
+      addToast('Rest Day Updated', `${s.displayName} weekly rest day set to ${weeklyRestDay}.`, 'success');
+      await loadStaff();
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to update rest day.', 'error');
+    }
+  };
+
+  const handleAddLeave = async (e) => {
+    e.preventDefault();
+    if (!leaveModal) return;
+    setSaving(true);
+    try {
+      const { data } = await api.post(`/admin/staff/${leaveModal._id}/leaves`, leaveForm);
+      addToast('Leave Recorded', `Leave added for ${leaveModal.displayName}.`, 'success');
+      setLeaveForm({ startDate: todayIST, endDate: todayIST, reason: '', status: 'Approved' });
+      await loadStaff();
+      setLeaveModal((prev) => ({ ...prev, leaves: data.leaves }));
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to record leave.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleLeaveDecision = async (staffId, leaveId, status) => {
+    try {
+      const { data } = await api.patch(`/admin/staff/${staffId}/leaves/${leaveId}`, { status });
+      addToast(`Leave ${status}`, `Leave request marked as ${status}.`, 'success');
+      await loadStaff();
+      if (leaveModal && leaveModal._id === staffId) {
+        setLeaveModal((prev) => ({ ...prev, leaves: data.leaves }));
+      }
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to update leave.', 'error');
+    }
+  };
+
+  const handleRecordAttendance = async (e) => {
+    e.preventDefault();
+    if (!attendanceModal) return;
+    setSaving(true);
+    try {
+      const { data } = await api.post(`/admin/staff/${attendanceModal._id}/attendance`, attForm);
+      addToast('Attendance Saved', `Attendance logged for ${attendanceModal.displayName}.`, 'success');
+      await loadStaff();
+      setAttendanceModal((prev) => ({ ...prev, attendanceHistory: data.attendanceHistory }));
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to record attendance.', 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -257,6 +363,81 @@ export default function AdminStaffManagement() {
           </p>
         </div>
       </div>
+
+      {/* Live Availability & Leave KPIs + Filter */}
+      <div className="p-4 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+          <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
+            <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">Available (On Duty)</div>
+            <div className="text-xl font-extrabold text-emerald-600">{totals.availableCount}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20">
+            <div className="text-[11px] font-bold text-orange-700 dark:text-orange-300">Off Duty</div>
+            <div className="text-xl font-extrabold text-orange-600">{totals.offDutyCount}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20">
+            <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">On Leave Today</div>
+            <div className="text-xl font-extrabold text-amber-600">{totals.onLeaveCount}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
+            <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">Weekly Rest Today</div>
+            <div className="text-xl font-extrabold text-blue-600">{totals.weeklyRestCount}</div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {['All', 'Available', 'Off Duty', 'On Leave', 'Weekly Rest', 'Disabled'].map((st) => (
+            <button
+              key={st}
+              type="button"
+              onClick={() => setStatusFilter(st)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold ${
+                statusFilter === st
+                  ? 'bg-[#B91C1C] text-[#FACC15]'
+                  : 'bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 text-zinc-600 dark:text-zinc-300'
+              }`}
+            >
+              {st}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Pending Leave Requests Queue */}
+      {pendingLeaveQueue.length > 0 && (
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800 space-y-2.5">
+          <h3 className="font-extrabold text-sm text-amber-900 dark:text-amber-200 flex items-center gap-2">
+            <CalendarOff className="w-4 h-4" /> Pending Leave Requests ({pendingLeaveQueue.length})
+          </h3>
+          <div className="grid sm:grid-cols-2 gap-2.5">
+            {pendingLeaveQueue.map(({ staffId, staffName, employeeId, leave }) => (
+              <div key={leave._id} className="p-3 rounded-xl bg-white dark:bg-zinc-900 border border-amber-200 dark:border-zinc-700 flex items-center justify-between gap-3 text-xs">
+                <div>
+                  <p className="font-extrabold">{staffName} <span className="font-mono text-[10px] text-zinc-500">({employeeId})</span></p>
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400">{leave.startDate} to {leave.endDate}</p>
+                  <p className="text-[11px] italic text-zinc-500">{leave.reason}</p>
+                </div>
+                <div className="flex gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleLeaveDecision(staffId, leave._id, 'Approved')}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold inline-flex items-center gap-1"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLeaveDecision(staffId, leave._id, 'Rejected')}
+                    className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-bold inline-flex items-center gap-1"
+                  >
+                    <XCircle className="w-3.5 h-3.5" /> Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Add Staff Form */}
       <form
@@ -354,13 +535,13 @@ export default function AdminStaffManagement() {
       {/* Staff List */}
       {loading ? (
         <p className="text-xs text-zinc-500 text-center py-8">Loading staff...</p>
-      ) : staffList.length === 0 ? (
+      ) : filteredStaff.length === 0 ? (
         <div className="p-10 rounded-3xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 text-center text-sm text-zinc-500">
-          No staff members added yet.
+          No staff members match the selected filter.
         </div>
       ) : (
         <div className="grid md:grid-cols-2 gap-4">
-          {staffList.map((s) => (
+          {filteredStaff.map((s) => (
             <div
               key={s._id}
               className="p-5 rounded-2xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-800 space-y-3 shadow-sm text-xs"
@@ -374,12 +555,18 @@ export default function AdminStaffManagement() {
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                        s.isActive !== false
+                        s.liveStatus === 'Available'
                           ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : s.liveStatus === 'On Leave'
+                          ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                          : s.liveStatus === 'Weekly Rest'
+                          ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          : s.liveStatus === 'Off Duty'
+                          ? 'bg-orange-500/15 text-orange-700 dark:text-orange-300'
                           : 'bg-red-500/15 text-red-700 dark:text-red-300'
                       }`}
                     >
-                      {s.isActive !== false ? 'Active' : 'Inactive'}
+                      {s.liveStatus || (s.isActive !== false ? 'Available' : 'Disabled')}
                     </span>
                   </div>
                   <p className="text-zinc-500 mt-0.5">
@@ -449,6 +636,54 @@ export default function AdminStaffManagement() {
                     ₹{Number(s.remainingForMonth || 0).toLocaleString('en-IN')}
                   </span>
                 </div>
+              </div>
+
+              {/* Duty, Weekly Rest & Leave Controls */}
+              <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800">
+                <button
+                  type="button"
+                  disabled={s.isActive === false}
+                  onClick={() => handleToggleDuty(s)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-extrabold disabled:opacity-50 ${
+                    s.isOnDuty !== false
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-orange-600 text-white'
+                  }`}
+                >
+                  {s.isOnDuty !== false ? 'On Duty' : 'Off Duty'}
+                </button>
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] font-bold text-zinc-500">Rest Day:</span>
+                  <select
+                    value={s.weeklyRestDay || 'None'}
+                    onChange={(e) => handleRestDayChange(s, e.target.value)}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 text-[11px] font-bold"
+                  >
+                    {['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((d) => (
+                      <option key={d} value={d}>{d}</option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLeaveForm({ startDate: todayIST, endDate: todayIST, reason: '', status: 'Approved' });
+                    setLeaveModal(s);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 font-extrabold text-[11px] inline-flex items-center gap-1"
+                >
+                  <CalendarOff className="w-3.5 h-3.5" /> Leaves ({s.leaves?.length || 0})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttForm({ date: todayIST, status: 'Present', note: '' });
+                    setAttendanceModal(s);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-500/15 text-blue-700 dark:text-blue-300 font-extrabold text-[11px] inline-flex items-center gap-1"
+                >
+                  <Clock className="w-3.5 h-3.5" /> Attendance ({s.attendanceHistory?.length || 0})
+                </button>
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -671,6 +906,123 @@ export default function AdminStaffManagement() {
                     {p.recordedByName && (
                       <span className="text-[10px] text-zinc-400">By {p.recordedByName}</span>
                     )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leave Management Modal */}
+      {leaveModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4" onClick={() => setLeaveModal(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-700 p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold">Leave Management — {leaveModal.displayName}</h3>
+              <button type="button" onClick={() => setLeaveModal(null)} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddLeave} className="p-3.5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 space-y-2.5">
+              <p className="font-extrabold">Record Staff Leave</p>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-500 block mb-1">Start Date *</label>
+                  <input required type="date" value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700" />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold text-zinc-500 block mb-1">End Date *</label>
+                  <input required type="date" value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700" />
+                </div>
+              </div>
+              <input
+                required
+                value={leaveForm.reason}
+                onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
+                placeholder="Leave reason (e.g. Medical, Family Function)"
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <select value={leaveForm.status} onChange={(e) => setLeaveForm({ ...leaveForm, status: e.target.value })} className="px-3 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 font-bold">
+                  <option value="Approved">Approve Immediately</option>
+                  <option value="Pending">Save as Pending Request</option>
+                </select>
+                <button type="submit" disabled={saving} className="px-4 py-2 rounded-xl btn-chilli font-extrabold">
+                  {saving ? 'Saving...' : 'Add Leave'}
+                </button>
+              </div>
+            </form>
+
+            <div className="max-h-64 overflow-y-auto space-y-2">
+              {(leaveModal.leaves || []).length === 0 ? (
+                <p className="text-center text-zinc-500 py-4">No leave records yet.</p>
+              ) : (
+                [...leaveModal.leaves].reverse().map((l) => (
+                  <div key={l._id} className="p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-extrabold">{l.startDate} to {l.endDate}</p>
+                      <p className="text-zinc-600 dark:text-zinc-400">{l.reason}</p>
+                      <span className={`inline-block mt-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                        l.status === 'Approved' ? 'bg-emerald-500/15 text-emerald-700' : l.status === 'Rejected' ? 'bg-red-500/15 text-red-700' : 'bg-amber-500/15 text-amber-800'
+                      }`}>{l.status}</span>
+                    </div>
+                    {l.status === 'Pending' && (
+                      <div className="flex gap-1.5">
+                        <button type="button" onClick={() => handleLeaveDecision(leaveModal._id, l._id, 'Approved')} className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold">Approve</button>
+                        <button type="button" onClick={() => handleLeaveDecision(leaveModal._id, l._id, 'Rejected')} className="px-2.5 py-1.5 rounded-lg bg-red-600 text-white font-bold">Reject</button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Attendance History Modal */}
+      {attendanceModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4" onClick={() => setAttendanceModal(null)}>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-3xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-700 p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold">Attendance History — {attendanceModal.displayName}</h3>
+              <button type="button" onClick={() => setAttendanceModal(null)} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRecordAttendance} className="p-3.5 rounded-2xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 grid grid-cols-2 gap-2">
+              <input required type="date" value={attForm.date} onChange={(e) => setAttForm({ ...attForm, date: e.target.value })} className="px-2.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700" />
+              <select value={attForm.status} onChange={(e) => setAttForm({ ...attForm, status: e.target.value })} className="px-2.5 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700 font-bold">
+                {['Present', 'Absent', 'On Leave', 'Off Duty', 'Weekly Rest'].map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              <input value={attForm.note} onChange={(e) => setAttForm({ ...attForm, note: e.target.value })} placeholder="Optional note" className="col-span-2 px-3 py-2 rounded-xl bg-white dark:bg-zinc-800 border border-[#EAD8C8] dark:border-zinc-700" />
+              <button type="submit" disabled={saving} className="col-span-2 py-2 rounded-xl btn-chilli font-extrabold">
+                {saving ? 'Saving...' : 'Save Attendance'}
+              </button>
+            </form>
+
+            <div className="max-h-64 overflow-y-auto space-y-2">
+              {(attendanceModal.attendanceHistory || []).length === 0 ? (
+                <p className="text-center text-zinc-500 py-4">No attendance entries yet.</p>
+              ) : (
+                [...attendanceModal.attendanceHistory].reverse().map((a, idx) => (
+                  <div key={a._id || idx} className="p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800 flex items-center justify-between gap-2">
+                    <div>
+                      <p className="font-extrabold">{a.date} — {a.status}</p>
+                      {a.note && <p className="text-zinc-500">{a.note}</p>}
+                    </div>
+                    {a.updatedByName && <span className="text-[10px] text-zinc-400">By {a.updatedByName}</span>}
                   </div>
                 ))
               )}

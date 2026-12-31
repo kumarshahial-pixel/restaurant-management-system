@@ -51,6 +51,7 @@ const userSchema = new mongoose.Schema(
       },
     ],
     isPrimaryOwner: { type: Boolean, default: false },
+    tokenVersion: { type: Number, default: 0 },
     resetOtpHash: { type: String, select: false },
     resetOtpExpires: { type: Date, select: false },
     resetOtpAttempts: { type: Number, default: 0, select: false },
@@ -77,5 +78,14 @@ userSchema.pre('save', async function (next) {
 userSchema.methods.matchPassword = async function (enteredPassword) {
   return bcrypt.compare(enteredPassword, this.password);
 };
+
+// Strict one-phone-per-account unique index (ignores empty strings)
+userSchema.index(
+  { phone: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { phone: { $type: 'string', $gt: '' } },
+  }
+);
 
 module.exports = mongoose.model('User', userSchema);

@@ -74,6 +74,47 @@ export default function AdminPaymentManagement({ payments = [], onRefresh }) {
   const [rejectModal, setRejectModal] = useState(null);
   const [rejectReason, setRejectReason] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
+  const [notesModal, setNotesModal] = useState(null);
+  const [notesText, setNotesText] = useState('');
+  const [refundModal, setRefundModal] = useState(null);
+  const [refundForm, setRefundForm] = useState({ action: 'request', amount: '', reason: '', manualReference: '' });
+
+  const handleSaveNotes = async (e) => {
+    e.preventDefault();
+    if (!notesModal) return;
+    setBusyId(notesModal.orderId);
+    try {
+      await api.patch(`/admin/payments/${notesModal.paymentId || notesModal.orderId}/notes`, { notes: notesText });
+      addToast('Saved', 'Internal verification notes saved.', 'success');
+      setNotesModal(null);
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Failed to save notes.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSubmitRefund = async (e) => {
+    e.preventDefault();
+    if (!refundModal) return;
+    setBusyId(refundModal.orderId);
+    try {
+      const { data } = await api.post(`/admin/payments/${refundModal.paymentId || refundModal.orderId}/refund`, {
+        action: refundForm.action,
+        amount: Number(refundForm.amount || refundModal.amount),
+        reason: refundForm.reason,
+        manualReference: refundForm.manualReference,
+      });
+      addToast('Refund Updated', data.message || 'Refund workflow updated.', 'success');
+      setRefundModal(null);
+      if (onRefresh) await onRefresh();
+    } catch (err) {
+      addToast('Error', err.response?.data?.message || 'Refund action failed.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const filtered = useMemo(() => {
     const nowKey = getISTDateKey(new Date());
@@ -350,9 +391,15 @@ export default function AdminPaymentManagement({ payments = [], onRefresh }) {
                     <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${statusBadge(p.paymentStatus)}`}>
                       {p.paymentStatus}
                     </span>
-                    {p.refundStatus === 'Refunded' && (
-                      <span className="px-2 py-0.5 rounded-full bg-purple-600 text-white text-[10px] font-bold">
-                        Refunded {p.refundId ? `(${p.refundId})` : ''}
+                    {p.refundStatus && p.refundStatus !== 'None' && (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        p.refundStatus === 'Completed'
+                          ? 'bg-purple-600 text-white'
+                          : p.refundStatus === 'Requested'
+                          ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40'
+                          : 'bg-zinc-500/20 text-zinc-600'
+                      }`}>
+                        {p.refundMethod || 'Refund'}: {p.refundStatus} {p.refundId ? `(${p.refundId})` : ''}
                       </span>
                     )}
                   </div>
@@ -375,6 +422,9 @@ export default function AdminPaymentManagement({ payments = [], onRefresh }) {
                   </p>
                   {p.rejectionReason && (
                     <p className="text-[11px] text-red-600 font-semibold">Rejection Reason: {p.rejectionReason}</p>
+                  )}
+                  {p.verificationNotes && (
+                    <p className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">Internal Note: {p.verificationNotes}</p>
                   )}
                 </div>
 
@@ -424,14 +474,33 @@ export default function AdminPaymentManagement({ payments = [], onRefresh }) {
                     </button>
                   )}
 
-                  {p.paymentStatus === 'Paid' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotesModal(p);
+                      setNotesText(p.verificationNotes || '');
+                    }}
+                    className="px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 font-bold hover:border-blue-500"
+                  >
+                    Notes
+                  </button>
+
+                  {p.paymentStatus === 'Paid' && p.refundStatus !== 'Completed' && (
                     <button
                       type="button"
                       disabled={busyId === p.orderId}
-                      onClick={() => handleRefund(p)}
+                      onClick={() => {
+                        setRefundModal(p);
+                        setRefundForm({
+                          action: p.refundStatus === 'Requested' ? 'complete' : 'request',
+                          amount: String(p.amount || ''),
+                          reason: p.refundReason || '',
+                          manualReference: '',
+                        });
+                      }}
                       className="px-3 py-2 rounded-xl bg-purple-600/15 text-purple-700 dark:text-purple-300 hover:bg-purple-600 hover:text-white font-extrabold disabled:opacity-50"
                     >
-                      Refund
+                      {p.refundStatus === 'Requested' ? 'Process Refund' : 'Refund'}
                     </button>
                   )}
                 </div>
@@ -486,6 +555,110 @@ export default function AdminPaymentManagement({ payments = [], onRefresh }) {
             </button>
             <img src={previewUrl} alt="Payment Screenshot" className="w-full max-h-[75vh] object-contain rounded-2xl" />
           </div>
+        </div>
+      )}
+
+      {/* Internal Notes Modal */}
+      {notesModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4" onClick={() => setNotesModal(null)}>
+          <form
+            onSubmit={handleSaveNotes}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-700 p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold">Internal Notes: {notesModal.orderNumber}</h3>
+              <button type="button" onClick={() => setNotesModal(null)} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <textarea
+              rows={4}
+              value={notesText}
+              onChange={(e) => setNotesText(e.target.value)}
+              placeholder="Add internal bank/UTR verification notes..."
+              className="w-full p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700"
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNotesModal(null)} className="px-4 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 font-bold">Cancel</button>
+              <button type="submit" disabled={busyId === notesModal.orderId} className="px-5 py-2 rounded-xl btn-chilli font-extrabold">Save Notes</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Refund Workflow Modal */}
+      {refundModal && (
+        <div className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4" onClick={() => setRefundModal(null)}>
+          <form
+            onSubmit={handleSubmitRefund}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-[#231510] border border-[#EAD8C8] dark:border-zinc-700 p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-purple-600">
+                Refund Workflow: {refundModal.orderNumber}
+              </h3>
+              <button type="button" onClick={() => setRefundModal(null)} className="p-1 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-800">
+              <p><strong>Payment Method:</strong> {refundModal.paymentMethod}</p>
+              <p><strong>Refund Channel:</strong> {refundModal.paymentMethod === 'Razorpay' ? 'Razorpay Gateway Refund API' : ['UPI', 'QR'].includes(refundModal.paymentMethod) ? 'Manual UPI Refund' : 'Cash Refund'}</p>
+              <p><strong>Current Refund Status:</strong> {refundModal.refundStatus || 'None'}</p>
+            </div>
+            <div>
+              <label className="font-bold text-zinc-500 block mb-1">Action</label>
+              <select
+                value={refundForm.action}
+                onChange={(e) => setRefundForm({ ...refundForm, action: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 font-bold"
+              >
+                <option value="request">Record Refund Request (Pending Processing)</option>
+                <option value="complete">Process &amp; Mark Refund Completed</option>
+                {refundModal.refundStatus === 'Requested' && <option value="reject">Reject Refund Request</option>}
+              </select>
+            </div>
+            <div>
+              <label className="font-bold text-zinc-500 block mb-1">Refund Amount (₹)</label>
+              <input
+                type="number"
+                required
+                min="1"
+                max={refundModal.amount}
+                value={refundForm.amount}
+                onChange={(e) => setRefundForm({ ...refundForm, amount: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700 font-bold"
+              />
+            </div>
+            <div>
+              <label className="font-bold text-zinc-500 block mb-1">Reason / Notes</label>
+              <input
+                value={refundForm.reason}
+                onChange={(e) => setRefundForm({ ...refundForm, reason: e.target.value })}
+                placeholder="Reason for refund"
+                className="w-full px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700"
+              />
+            </div>
+            {refundForm.action === 'complete' && refundModal.paymentMethod !== 'Razorpay' && (
+              <div>
+                <label className="font-bold text-zinc-500 block mb-1">Manual UPI / Cash Reference ID</label>
+                <input
+                  value={refundForm.manualReference}
+                  onChange={(e) => setRefundForm({ ...refundForm, manualReference: e.target.value })}
+                  placeholder="e.g. UTR / Bank Ref (after transferring)"
+                  className="w-full px-3 py-2 rounded-xl bg-[#FFF8F0] dark:bg-zinc-900 border border-[#EAD8C8] dark:border-zinc-700"
+                />
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setRefundModal(null)} className="px-4 py-2 rounded-xl border border-zinc-300 dark:border-zinc-700 font-bold">Cancel</button>
+              <button type="submit" disabled={busyId === refundModal.orderId} className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-extrabold">
+                Submit
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

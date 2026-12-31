@@ -25,6 +25,7 @@ const paymentSchema = new mongoose.Schema(
     verifiedByName: { type: String, default: '' },
     verifiedAt: { type: Date },
     rejectionReason: { type: String, default: '' },
+    verificationNotes: { type: String, default: '' },
     verificationHistory: [
       {
         action: String,
@@ -39,6 +40,21 @@ const paymentSchema = new mongoose.Schema(
       enum: ['Created', 'Pending Verification', 'Verified', 'Rejected', 'Failed', 'Refunded'],
       default: 'Created',
     },
+    refundStatus: {
+      type: String,
+      enum: ['None', 'Requested', 'Processing', 'Completed', 'Rejected'],
+      default: 'None',
+    },
+    refundMethod: {
+      type: String,
+      enum: ['None', 'Razorpay', 'Manual UPI', 'Cash'],
+      default: 'None',
+    },
+    refundReason: { type: String, default: '' },
+    refundRequestedAt: { type: Date },
+    refundProcessedAt: { type: Date },
+    refundProcessedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    refundProcessedByName: { type: String, default: '' },
     refundId: { type: String, default: '' },
     refundAmount: { type: Number, default: 0 },
     failureReason: { type: String, default: '' },
